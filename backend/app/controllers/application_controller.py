@@ -117,7 +117,11 @@ def update_application_notes(
     """Update manual notes such as platform, date, HR contact and feedback."""
     service = _service(db)
     try:
-        data = service.update_notes(user_id=user_id, application_id=application_id, tracking_notes=payload.model_dump())
+        data = service.update_notes(
+            user_id=user_id,
+            application_id=application_id,
+            tracking_notes=payload.model_dump(exclude_none=True),
+        )
         return {"code": 0, "data": data}
     except ApplicationServiceError as exc:
         return JSONResponse(status_code=exc.status_code, content={"code": exc.code, "message": exc.message})

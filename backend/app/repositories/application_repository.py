@@ -17,7 +17,7 @@ class ApplicationRepository:
         *,
         user_id: str,
         job_id: str,
-        resume_id: str,
+        resume_id: str | None,
         source: str = "manual",
         cover_letter: str | None = None,
     ) -> Application:
@@ -29,11 +29,11 @@ class ApplicationRepository:
             status="saved",
             source=source,
             cover_letter=cover_letter,
-            applied_at=now,
+            applied_at=None,
             status_updated_at=now,
         )
         self.db.add(application)
-        self.db.commit()
+        self.db.flush()
         self.db.refresh(application)
         return application
 
@@ -69,11 +69,22 @@ class ApplicationRepository:
             stmt = stmt.where(Application.user_id == user_id)
         return list(self.db.execute(stmt).scalars())
 
-    def advance_status(self, *, application: Application, next_status: str) -> Application:
+    def advance_status(
+        self,
+        *,
+        application: Application,
+        next_status: str,
+        resume_id: str | None = None,
+        applied_at: datetime | None = None,
+    ) -> Application:
         application.status = next_status
+        if resume_id is not None:
+            application.resume_id = resume_id
+        if applied_at is not None:
+            application.applied_at = applied_at
         application.status_updated_at = datetime.now(UTC).replace(tzinfo=None)
         self.db.add(application)
-        self.db.commit()
+        self.db.flush()
         self.db.refresh(application)
         return application
 
@@ -82,6 +93,9 @@ class ApplicationRepository:
         application.tracking_notes = tracking_notes
         application.status_updated_at = datetime.now(UTC).replace(tzinfo=None)
         self.db.add(application)
-        self.db.commit()
+        self.db.flush()
         self.db.refresh(application)
         return application
+
+    def commit(self) -> None:
+        self.db.commit()

@@ -68,6 +68,97 @@ def _prepare_auth_headers() -> tuple[dict[str, str], str]:
         return headers, str(job.id)
 
 
+def _prepare_auth_headers_without_resume() -> tuple[dict[str, str], str]:
+    _reset_application_data()
+    register_resp = client.post(
+        "/api/v1/auth/register",
+        json={"email": "bookmark@example.com", "password": "Test1234!", "name": "Bookmark User"},
+    )
+    body = register_resp.json()["data"]
+    headers = {"Authorization": f"Bearer {body['access_token']}"}
+
+    with session_local() as session:
+        session.add(
+            Job(
+                external_id="job-bookmark-001",
+                source="official_company",
+                title="Java Backend Intern",
+                company="Qingcheng",
+                city="Beijing",
+                salary_range="200/day",
+                duration="3 months",
+                jd_text="Java Redis MySQL",
+                apply_url="https://careers.example.com/jobs/java-backend-intern",
+                is_active=True,
+            )
+        )
+        session.commit()
+        job = session.query(Job).filter(Job.external_id == "job-bookmark-001").one()
+        return headers, str(job.id)
+
+
+def _mark_resume_done_for_user(email: str = "bookmark@example.com") -> None:
+    headers = {"Authorization": f"Bearer {client.post('/api/v1/auth/login', json={'email': email, 'password': 'Test1234!'}).json()['data']['access_token']}"}
+    upload_resp = client.post(
+        "/api/v1/resume/upload",
+        headers=headers,
+        files={"file": ("bookmark_resume.pdf", b"Java Redis MySQL", "application/pdf")},
+    )
+    resume_id = upload_resp.json()["data"]["resume_id"]
+    with session_local() as session:
+        session.execute(
+            text(
+                "UPDATE resumes SET parse_status='done', parsed_content=cast(:content as jsonb), is_default=true WHERE id=:resume_id"
+            ),
+            {
+                "resume_id": resume_id,
+                "content": '{"skills": ["Java", "Redis", "MySQL"], "projects": [{"name": "Qingcheng AI"}]}',
+            },
+        )
+        session.commit()
+
+
+def test_save_application_without_resume_is_a_bookmark_not_an_application_submission() -> None:
+    headers, job_id = _prepare_auth_headers_without_resume()
+
+    apply_resp = client.post(f"/api/v1/jobs/{job_id}/apply", headers=headers, json={})
+
+    assert apply_resp.status_code == 201
+    data = apply_resp.json()["data"]
+    assert data["status"] == "saved"
+    assert data["resume_id"] is None
+    assert data["applied_at"] is None
+
+    with session_local() as session:
+        application = session.query(Application).filter(Application.id == data["application_id"]).one()
+        assert application.resume_id is None
+        assert application.applied_at is None
+
+
+def test_mark_applied_requires_resume_and_sets_applied_at_only_then() -> None:
+    headers, job_id = _prepare_auth_headers_without_resume()
+    apply_resp = client.post(f"/api/v1/jobs/{job_id}/apply", headers=headers, json={})
+    application_id = apply_resp.json()["data"]["application_id"]
+
+    blocked_resp = client.post(f"/api/v1/applications/{application_id}/mark-applied", headers=headers)
+    assert blocked_resp.status_code == 400
+    assert blocked_resp.json()["code"] == 4003
+
+    _mark_resume_done_for_user()
+
+    applied_resp = client.post(f"/api/v1/applications/{application_id}/mark-applied", headers=headers)
+    assert applied_resp.status_code == 200
+    data = applied_resp.json()["data"]
+    assert data["status"] == "applied_manual"
+    assert data["resume_id"] is not None
+    assert data["applied_at"] is not None
+
+    with session_local() as session:
+        application = session.query(Application).filter(Application.id == application_id).one()
+        assert application.resume_id is not None
+        assert application.applied_at is not None
+
+
 def test_save_application_and_list_flow() -> None:
     headers, job_id = _prepare_auth_headers()
 
@@ -78,6 +169,7 @@ def test_save_application_and_list_flow() -> None:
     assert apply_body["data"]["status"] == "saved"
     assert apply_body["data"]["timeline"] == ["saved"]
     assert apply_body["data"]["job_id"] == job_id
+    assert apply_body["data"]["applied_at"] is None
 
     list_resp = client.get("/api/v1/applications", headers=headers)
     assert list_resp.status_code == 200
@@ -131,14 +223,15 @@ def test_application_followup_statuses_and_manual_notes_are_persisted() -> None:
         headers=headers,
         json={
             "platform": "company_site",
-            "applied_date": "2026-05-06",
-            "hr_contact": "hr@example.com",
-            "feedback_result": "waiting for screen",
+            "submitted_date": "2026-05-06",
+            "contact_name": "Recruiter",
+            "contact_channel": "hr@example.com",
+            "feedback": "waiting for screen",
         },
     )
     assert notes_resp.status_code == 200
     assert notes_resp.json()["data"]["tracking_notes"]["platform"] == "company_site"
-    assert notes_resp.json()["data"]["tracking_notes"]["hr_contact"] == "hr@example.com"
+    assert notes_resp.json()["data"]["tracking_notes"]["contact_channel"] == "hr@example.com"
 
     closed_resp = client.post(f"/api/v1/applications/{application_id}/mark-closed", headers=headers)
     assert closed_resp.status_code == 200
