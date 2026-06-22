@@ -466,6 +466,19 @@ def test_jobs_search_matches_company_and_role_tokens_in_one_query(monkeypatch) -
                     is_active=True,
                     jd_parsed={"live_posting": True, "market_region": "CN"},
                 ),
+                Job(
+                    external_id="bytedance-java-local",
+                    source="liepin_mcp",
+                    title="Java 开发工程师",
+                    company="字节跳动",
+                    city="北京",
+                    salary_range="25-40k",
+                    duration=None,
+                    jd_text="负责 Java 后端服务。",
+                    apply_url="https://www.liepin.com/job/bytedance-java-local.shtml",
+                    is_active=True,
+                    jd_parsed={"live_posting": True, "market_region": "CN"},
+                ),
             ]
         )
         session.commit()

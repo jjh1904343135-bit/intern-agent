@@ -21,7 +21,7 @@ async def health() -> dict:
 async def provider_health() -> dict:
     provider = get_provider()
     diagnostics = await provider.diagnose()
-    return {
+    body = {
         "status": "ok",
         "provider": provider.name,
         "configured": provider.configured,
@@ -34,3 +34,6 @@ async def provider_health() -> dict:
         "generation_reachable": diagnostics.get("generation_reachable", diagnostics["reachable"]),
         "last_error": diagnostics["last_error"],
     }
+    if "chain" in diagnostics:
+        body["chain"] = diagnostics["chain"]
+    return body

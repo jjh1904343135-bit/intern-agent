@@ -164,6 +164,7 @@ def test_repository_contract_keeps_executor_safe_allowlist() -> None:
         "job_search",
         "application_list",
         "knowledge_search",
+        "news_search",
         "telegram_send",
     }
     assert "shell" not in ScheduledTaskService.ALLOWED_TASK_TOOLS

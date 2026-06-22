@@ -5,6 +5,10 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from app.core.providers.base import LLMProvider
+from app.prompts import PromptRegistry
+from app.utils.llm_json import LLMJsonError, extract_json_object
+
 
 @dataclass(frozen=True)
 class ScheduledTaskIntent:
@@ -406,3 +410,122 @@ class ScheduledTaskIntentDetector:
             return True
         cron_dow = value.weekday() + 1
         return self._field_matches(cron_dow, expr)
+
+
+class ScheduledTaskLLMExtractor:
+    """Use the LLM for fuzzy schedule intent extraction, with deterministic conversion afterwards."""
+
+    def __init__(self, *, provider: LLMProvider, detector: ScheduledTaskIntentDetector | None = None, enabled: bool = True) -> None:
+        self.provider = provider
+        self.detector = detector or ScheduledTaskIntentDetector()
+        self.enabled = enabled
+
+    async def extract(self, message: str, *, now: datetime | None = None, timezone_name: str = "Asia/Shanghai", request_id: str | None = None) -> ScheduledTaskIntent:
+        if not self.enabled or self.provider.name.lower() == "mock":
+            return ScheduledTaskIntent(handled=False)
+
+        local_now, _ = self.detector._local_now(now=now, timezone_name=timezone_name)
+        try:
+            rendered = PromptRegistry().render(
+                "chat/schedule_extract",
+                {
+                    "message": message,
+                    "timezone": timezone_name,
+                    "now": local_now.isoformat(timespec="seconds"),
+                },
+            )
+            payload = extract_json_object(
+                await self.provider.generate(
+                    f"{rendered.system}\n\n{rendered.user}",
+                    temperature=0.0,
+                    max_tokens=600,
+                    request_id=request_id,
+                )
+            )
+        except (LLMJsonError, Exception):
+            return ScheduledTaskIntent(handled=False)
+
+        action = str(payload.get("action") or "").strip().lower()
+        confidence = self._float(payload.get("confidence"), default=0.0)
+        if confidence < 0.65:
+            return ScheduledTaskIntent(
+                handled=True,
+                action="clarify",
+                confidence=confidence,
+                reply="我理解你想设置定时任务，但时间或频率还不够明确。请补充是一次性、每天、每周，还是每隔多久执行。",
+                timezone=timezone_name,
+            )
+        if action in {"list", "cancel", "pause", "resume"}:
+            return ScheduledTaskIntent(
+                handled=True,
+                action=action,
+                confidence=confidence,
+                selector=str(payload.get("selector") or "").strip() or None,
+                timezone=timezone_name,
+            )
+        if action != "create":
+            return ScheduledTaskIntent(handled=False)
+
+        title = str(payload.get("title") or "").strip()[:32] or "定时任务"
+        instruction = str(payload.get("instruction") or message).strip() or message
+        schedule_type = str(payload.get("schedule_type") or "").strip().lower()
+
+        try:
+            if schedule_type == "once":
+                run_at = self._parse_local_datetime(payload.get("run_at_local"), local_now=local_now)
+                return self.detector._build_create(
+                    title=title,
+                    instruction=instruction,
+                    schedule_type="once",
+                    schedule_value={"run_at": run_at.isoformat()},
+                    next_local=run_at,
+                    confidence=confidence,
+                    timezone_name=timezone_name,
+                )
+            if schedule_type == "interval":
+                seconds = int(payload.get("interval_seconds") or 0)
+                if seconds <= 0:
+                    return ScheduledTaskIntent(handled=False)
+                return self.detector._build_create(
+                    title=title,
+                    instruction=instruction,
+                    schedule_type="interval",
+                    schedule_value={"seconds": seconds},
+                    next_local=local_now + timedelta(seconds=seconds),
+                    confidence=confidence,
+                    timezone_name=timezone_name,
+                )
+            if schedule_type == "cron":
+                expr = str(payload.get("cron_expr") or "").strip()
+                if not self.detector._looks_like_cron(expr):
+                    return ScheduledTaskIntent(handled=False)
+                return self.detector._build_create(
+                    title=title,
+                    instruction=instruction,
+                    schedule_type="cron",
+                    schedule_value={"cron_expr": expr},
+                    next_local=self.detector._next_cron_run(expr, local_now),
+                    confidence=confidence,
+                    timezone_name=timezone_name,
+                )
+        except Exception:
+            return ScheduledTaskIntent(handled=False)
+        return ScheduledTaskIntent(handled=False)
+
+    @staticmethod
+    def _parse_local_datetime(value: object, *, local_now: datetime) -> datetime:
+        text = str(value or "").strip()
+        if not text:
+            raise ValueError("missing run_at_local")
+        parsed = datetime.fromisoformat(text)
+        parsed = parsed.replace(tzinfo=None)
+        if parsed <= local_now:
+            raise ValueError("run_at_local must be in the future")
+        return parsed
+
+    @staticmethod
+    def _float(value: object, *, default: float) -> float:
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return default

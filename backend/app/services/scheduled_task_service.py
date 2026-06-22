@@ -6,9 +6,10 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from app.core.providers.base import LLMProvider
 from app.core.settings import settings
 from app.repositories.scheduled_task_repository import ScheduledTaskRepository
-from app.services.scheduled_task_parser import ScheduledTaskIntentDetector
+from app.services.scheduled_task_parser import ScheduledTaskIntent, ScheduledTaskIntentDetector, ScheduledTaskLLMExtractor
 
 
 @dataclass
@@ -29,6 +30,7 @@ class ScheduledTaskService:
         "job_search",
         "application_list",
         "knowledge_search",
+        "news_search",
         "telegram_send",
     )
 
@@ -49,6 +51,74 @@ class ScheduledTaskService:
         current = now or datetime.utcnow()
         parser_now = current if now is not None else self._utc_to_local(current, settings.telegram_timezone)
         intent = self.detector.detect(message, now=parser_now, timezone_name=settings.telegram_timezone)
+        return self._handle_intent(
+            intent=intent,
+            user_id=user_id,
+            message=message,
+            session_id=session_id,
+            channel=channel,
+            telegram_chat_id=telegram_chat_id,
+        )
+
+    async def handle_chat_message_async(
+        self,
+        *,
+        user_id: str,
+        message: str,
+        session_id: str | None,
+        channel: str,
+        telegram_chat_id: str | None = None,
+        now: datetime | None = None,
+        provider: LLMProvider | None = None,
+        request_id: str | None = None,
+    ) -> ScheduledTaskChatResult:
+        current = now or datetime.utcnow()
+        parser_now = current if now is not None else self._utc_to_local(current, settings.telegram_timezone)
+        intent = self.detector.detect(message, now=parser_now, timezone_name=settings.telegram_timezone)
+        if intent.handled and intent.action != "clarify":
+            return self._handle_intent(
+                intent=intent,
+                user_id=user_id,
+                message=message,
+                session_id=session_id,
+                channel=channel,
+                telegram_chat_id=telegram_chat_id,
+            )
+        if provider is not None:
+            llm_intent = await ScheduledTaskLLMExtractor(provider=provider, detector=self.detector).extract(
+                message,
+                now=parser_now,
+                timezone_name=settings.telegram_timezone,
+                request_id=request_id,
+            )
+            if llm_intent.handled:
+                return self._handle_intent(
+                    intent=llm_intent,
+                    user_id=user_id,
+                    message=message,
+                    session_id=session_id,
+                    channel=channel,
+                    telegram_chat_id=telegram_chat_id,
+                )
+        return self._handle_intent(
+            intent=intent,
+            user_id=user_id,
+            message=message,
+            session_id=session_id,
+            channel=channel,
+            telegram_chat_id=telegram_chat_id,
+        )
+
+    def _handle_intent(
+        self,
+        *,
+        intent: ScheduledTaskIntent,
+        user_id: str,
+        message: str,
+        session_id: str | None,
+        channel: str,
+        telegram_chat_id: str | None,
+    ) -> ScheduledTaskChatResult:
         if not intent.handled:
             return ScheduledTaskChatResult(handled=False)
         if intent.action == "clarify":

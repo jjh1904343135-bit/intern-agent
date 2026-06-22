@@ -37,6 +37,18 @@ class Settings(BaseSettings):
     claude_model: str = "gemma4:26b"
     claude_transport: str = "ollama_generate"
     claude_timeout_seconds: int = 120
+    llm_fallback_chain: str = "claude,qwen,anthropic_proxy"
+    qwen_api_key: str | None = None
+    qwen_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    qwen_model: str = "qwen-plus"
+    qwen_timeout_seconds: int = 90
+    anthropic_api_key: str | None = None
+    anthropic_base_url: str | None = None
+    anthropic_model: str | None = None
+    anthropic_default_opus_model: str | None = None
+    anthropic_default_sonnet_model: str | None = None
+    anthropic_default_haiku_model: str | None = None
+    anthropic_timeout_seconds: int = 120
     llm_context_window_tokens: int = 8192
     llm_context_compression_ratio: float = 0.5
     llm_context_reserved_output_tokens: int = 900
@@ -49,6 +61,16 @@ class Settings(BaseSettings):
     dream_model_override: str | None = None
     serpapi_api_key: str | None = None
     apify_token: str | None = None
+    enable_tavily_job_search: bool = False
+    tavily_api_key: str | None = None
+    tavily_max_results: int = 10
+    tavily_search_depth: str = "basic"
+    tavily_country: str = "china"
+    tavily_news_include_domains: str = (
+        "qbitai.com,jiqizhixin.com,infoq.cn,36kr.com,"
+        "huggingface.co,openai.com,anthropic.com,deepmind.google,"
+        "techcrunch.com,theverge.com"
+    )
     enable_global_ats: bool = False
     enable_liepin_mcp: bool = False
     liepin_mcp_url: str | None = None
@@ -71,6 +93,11 @@ class Settings(BaseSettings):
     telegram_same_type_cooldown_hours: int = 12
     telegram_notification_tick_seconds: int = 300
     telegram_bind_code_ttl_minutes: int = 10
+    proactive_daily_max: int = 1
+    proactive_tick_prob: float = 0.05
+    proactive_min_energy: float = 0.3
+    proactive_enable_job_discovery: bool = True
+    proactive_enable_news_discovery: bool = True
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 

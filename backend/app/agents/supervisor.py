@@ -31,6 +31,10 @@ class SupervisorAgent:
         tools = self._tools_for_intent(intent)
         if self._should_use_knowledge_search(message=message, intent=intent) and "knowledge_search" not in tools:
             tools.append("knowledge_search")
+        if self._looks_like_news_search(message) and "news_search" not in tools:
+            tools.append("news_search")
+            if "job_search" in tools and not self._looks_like_job_search(message):
+                tools.remove("job_search")
         return self.render_turn(
             message=message,
             history=history,
@@ -157,6 +161,15 @@ class SupervisorAgent:
         )
 
     @staticmethod
+    def _looks_like_news_search(message: str) -> bool:
+        lowered = message.lower()
+        news_tokens = ["新闻", "资讯", "动态", "趋势", "最新", "热点", "news", "trend"]
+        tech_tokens = ["AI", "Agent", "大模型", "LLM", "互联网", "技术", "人工智能", "RAG", "智能体"]
+        has_news_word = any(token.lower() in lowered for token in news_tokens)
+        has_tech_word = any(token.lower() in lowered for token in tech_tokens)
+        return has_news_word and has_tech_word
+
+    @staticmethod
     def _response_contract_for_intent(intent: str) -> str:
         mapping = {
             "job_search": "必须包含：已识别条件、岗位列表、匹配原因、缺失技能、投递建议；只使用工具返回的岗位来源。",
@@ -236,6 +249,11 @@ class SupervisorAgent:
         if knowledge := tool_context.get("knowledge_search"):
             parts.append(
                 f"knowledge_search={knowledge.get('total')} source={knowledge.get('source')} notice={knowledge.get('fallback_notice')}"
+            )
+        if news := tool_context.get("news_search"):
+            titles = [item.get("title") for item in list(news.get("items") or [])[:5] if item.get("title")]
+            parts.append(
+                f"news_search={news.get('total')} source={news.get('source')} notice={news.get('fallback_notice')} top={titles}"
             )
         if memory := tool_context.get("assistant_memory"):
             summaries = [

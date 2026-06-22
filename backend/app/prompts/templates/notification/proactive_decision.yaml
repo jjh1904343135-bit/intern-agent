@@ -24,6 +24,9 @@ user: |
   - send only when the message is short, concrete, time-aware, and action-oriented.
   - skip low-value onboarding, generic encouragement, or "just checking in" messages.
   - keep message within 80 Chinese characters when possible.
+  - do not use Markdown, bullets, headings, or bold markers.
+  - for news, send only one genuinely useful item; no daily digest.
+  - for jobs, clearly say whether it is a real/live source or a web-search candidate.
   - message must be Chinese and should start with the concrete thing the user should do next.
   If there is no clear next action, choose skip.
   Candidate: event_type={{ event_type }} event_key={{ event_key }} event_time={{ event_time }}
@@ -37,4 +40,4 @@ user: |
 output_contract: |
   JSON only. `message` must be Simplified Chinese when decision is `send`.
 safety_notes: |
-  Never include secrets or noisy long content.
+  Never include secrets, Markdown, or noisy long content.

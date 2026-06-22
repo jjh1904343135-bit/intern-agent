@@ -153,4 +153,56 @@ describe("JobCard", () => {
     expect(screen.getByText("技能匹配 67")).toBeInTheDocument();
     expect(screen.getByText("简历命中 Java、Redis")).toBeInTheDocument();
   });
+
+  it("clearly labels web-search candidates and baseline examples", () => {
+    const onSave = vi.fn();
+
+    const { rerender } = render(
+      React.createElement(JobCard, {
+        job: {
+          id: "job-5",
+          title: "Java 后端开发工程师",
+          company: "腾讯",
+          city: "深圳",
+          salary: "25-40k",
+          duration: null,
+          deadline: null,
+          source: "tavily_web_search",
+          source_reliability: "web_search_candidate",
+          source_notice: "联网搜索候选，请以原站为准。",
+          apply_url: "https://careers.tencent.com/jobdesc.html?postId=job-5",
+          jd_text: "负责 Java 后端服务。",
+        },
+        authenticated: true,
+        onSave,
+      }),
+    );
+
+    expect(screen.getByText("联网候选")).toBeInTheDocument();
+    expect(screen.getByText("联网搜索候选，请以原站为准。")).toBeInTheDocument();
+
+    rerender(
+      React.createElement(JobCard, {
+        job: {
+          id: "job-6",
+          title: "产品经理",
+          company: "互联网主流岗位",
+          city: "北京",
+          salary: "面议",
+          duration: null,
+          deadline: null,
+          source: "market_baseline",
+          source_reliability: "market_baseline",
+          source_notice: "职业样例，不是实时开放岗位。",
+          apply_url: "https://jobs.bytedance.com/zh/position?keywords=product",
+          jd_text: "职业覆盖样例。",
+        },
+        authenticated: false,
+        onSave,
+      }),
+    );
+
+    expect(screen.getByText("职业样例")).toBeInTheDocument();
+    expect(screen.getByText("职业样例，不是实时开放岗位。")).toBeInTheDocument();
+  });
 });

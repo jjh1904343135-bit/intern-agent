@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import math
 import re
@@ -10,54 +10,27 @@ from urllib.parse import urlparse
 from app.repositories.job_repository import JobRepository
 
 
-EXTERNAL_SOURCES = {"ashby", "greenhouse", "lever"}
+LIVE_VERIFIED_SOURCES = {"ashby", "greenhouse", "lever", "liepin_mcp"}
+WEB_SEARCH_SOURCES = {"tavily_web_search", "third_party_search"}
+OFFICIAL_CATALOG_SOURCES = {"official_company"}
+BASELINE_SOURCES = {"market_baseline"}
 LOW_CONFIDENCE_THRESHOLD = 0.55
 
-# 阅读入口：这个模块做“岗位发现”的纯计算部分，包括关键词扩展、标题归一、
-# 去重、推荐评分和解释生成。它不直接调用 LLM，也不负责 HTTP 请求入口。
-# 中文岗位词保留在常量中，方便中文母语学习者理解匹配规则。
+# Pure business logic for job discovery: query expansion, taxonomy, dedupe,
+# recommendation scoring, and RAG-ready payload construction.
 CHINA_CITY_TERMS = {
-    "北京",
-    "上海",
-    "深圳",
-    "广州",
-    "杭州",
-    "成都",
-    "南京",
-    "武汉",
-    "西安",
-    "苏州",
-    "重庆",
-    "天津",
-    "厦门",
-    "长沙",
-    "中国",
+    "北京", "上海", "深圳", "广州", "杭州", "成都", "南京", "武汉", "西安", "苏州", "重庆", "天津", "厦门", "长沙", "中国"
 }
 CHINA_COMPANY_TERMS = {
-    "字节",
-    "腾讯",
-    "阿里",
-    "蚂蚁",
-    "美团",
-    "小红书",
-    "滴滴",
-    "京东",
-    "网易",
-    "拼多多",
-    "快手",
-    "知乎",
-    "中金",
-    "华泰",
-    "招商",
-    "易方达",
-    "德勤",
-    "普华永道",
+    "字节", "腾讯", "阿里", "蚂蚁", "美团", "小红书", "滴滴", "京东", "网易", "拼多多", "快手", "知乎",
+    "中金", "华泰", "招商", "易方达", "德勤", "普华永道"
 }
+
 
 
 @dataclass(frozen=True)
 class JobDiscoveryFilters:
-    """用户在岗位搜索里表达出的硬过滤条件。"""
+    """Hard filters extracted from a user's job-search request."""
 
     city: str | None = None
     experience: str | None = None
@@ -74,7 +47,7 @@ class TitleTaxonomy:
 
 @dataclass(frozen=True)
 class JobSearchCandidate:
-    """进入岗位发现管线的一条标准化候选岗位。"""
+    """Normalized candidate consumed by discovery, ranking, and RAG layers."""
 
     id: str
     raw_title: str
@@ -99,7 +72,7 @@ class JobSearchCandidate:
 
 @dataclass(frozen=True)
 class JobSearchResult:
-    """岗位搜索器返回的候选列表和扩展后的查询词。"""
+    """Candidates plus query expansions returned by a searcher."""
 
     candidates: list[JobSearchCandidate]
     query_expansions: list[str]
@@ -156,7 +129,7 @@ class RepositoryJobSearcher:
                 is_active=job.is_active,
                 metadata=parsed if isinstance(parsed, dict) else {},
             )
-            # 岗位发现优先回答“市场上有哪些具体 title”，不能因为 JD 里出现 product 就把无关岗位混进来。
+            # 岗位发现优先回答“市场上有哪些具体 title”，不能因为 JD 里出现关键词就混入无关岗位。
             if query_expansions and not _matches_title_query(candidate, query_expansions):
                 continue
             if _matches_filters(candidate, filters):
@@ -235,6 +208,7 @@ def aggregate_discovered_jobs(
             max_company_coverage=max_company_coverage,
             recency_score=recency_score,
         )
+        source_reliability = _source_reliability(candidate)
         job = {
             "id": candidate.id,
             "title": candidate.raw_title,
@@ -253,6 +227,8 @@ def aggregate_discovered_jobs(
             "skills": skills,
             "company": candidate.company,
             "source": candidate.source,
+            "source_reliability": source_reliability,
+            "source_notice": _source_notice(source_reliability),
             "url": candidate.url,
             "apply_url": candidate.url,
             "summary": _summarize(candidate.summary),
@@ -295,7 +271,6 @@ def aggregate_discovered_jobs(
         "taxonomy": sorted(cluster_counts.items(), key=lambda item: item[1], reverse=True),
     }
 
-
 def classify_title(raw_title: str) -> TitleTaxonomy:
     title = _normalize_text(raw_title)
     is_intern = _title_is_intern(title)
@@ -309,7 +284,7 @@ def classify_title(raw_title: str) -> TitleTaxonomy:
     if any(token in title for token in ["associate product manager", "product manager", "product intern", "apm", "产品经理", "产品实习"]):
         return TitleTaxonomy("Product", "产品经理实习生" if is_intern else "产品经理", None, 0.84)
 
-    if "java" in title and any(token in title for token in ["backend", "back-end", "后端", "服务端", "研发"]):
+    if "java" in title and any(token in title for token in ["backend", "back-end", "后端", "服务端", "研发", "开发"]):
         return TitleTaxonomy("Engineering", "Java Backend Engineer Intern" if is_intern else "Java Backend Engineer", "Java", 0.9)
     if any(token in title for token in ["golang", " go ", "go后端", "go 后端"]):
         return TitleTaxonomy("Engineering", "Golang Backend Engineer Intern" if is_intern else "Golang Backend Engineer", "Golang", 0.88)
@@ -367,6 +342,7 @@ def job_type_label(job_type: str | None) -> str:
     if job_type == "full_time":
         return "正式"
     return "未注明"
+
 
 
 def infer_market_region(*, company: str | None, city: str | None, url: str | None) -> str:
@@ -452,15 +428,12 @@ def score_job_match(
     scored["evidence_summary"] = _job_evidence_summary(job=scored, resume_profile=resume_profile)
     return scored
 
-
 def explain_job_match(job: dict[str, Any]) -> str:
     matched = "、".join(job.get("matched_skills") or []) or "暂未命中明显技能"
     missing = "、".join(job.get("missing_skills") or []) or "主要技能缺口不明显"
-    return (
-        f"推荐分 {int(round(float(job.get('recommendation_score') or 0) * 100))}："
-        f"该岗位偏 {job.get('canonical_title') or job.get('raw_title')}，已匹配 {matched}；"
-        f"需要补强 {missing}。建议按 {job.get('application_priority')} 优先级处理。"
-    )
+    score = int(round(float(job.get("recommendation_score") or 0) * 100))
+    title = job.get("canonical_title") or job.get("raw_title") or job.get("title") or "该岗位"
+    return f"推荐分 {score}。该岗位偏 {title}，已匹配 {matched}；需要补强 {missing}。建议按 {job.get('application_priority')} 优先级处理。"
 
 
 def _job_score_dimensions(
@@ -546,7 +519,7 @@ def _job_evidence_summary(*, job: dict[str, Any], resume_profile: dict[str, Any]
             f"岗位标题：{job.get('raw_title') or job.get('title')}",
             f"岗位技能：{'、'.join(job.get('skills') or []) or '未结构化'}",
         ],
-        "supports": f"推荐依据来自简历技能/项目与 JD 技能、城市、经验、时效的交叉匹配。",
+        "supports": "推荐依据来自简历技能/项目与 JD 技能、城市、经验、时效的交叉匹配。",
     }
 
 
@@ -561,23 +534,26 @@ def extract_skills(text: str) -> list[str]:
         "Python": ["python"],
         "FastAPI": ["fastapi"],
         "Redis": ["redis"],
-        "React": ["react"],
-        "Next.js": ["next.js", "nextjs"],
-        "TypeScript": ["typescript", "ts "],
+        "Spring": ["spring"],
+        "MySQL": ["mysql"],
         "Java": ["java"],
         "Go": ["golang", " go ", "go后端", "go 后端"],
         "Docker": ["docker"],
         "Kubernetes": ["kubernetes", "k8s"],
+        "React": ["react"],
+        "Next.js": ["next.js", "nextjs"],
+        "TypeScript": ["typescript", "ts "],
         "Excel": ["excel"],
         "PPT": ["ppt", "powerpoint"],
         "Tableau": ["tableau"],
         "Power BI": ["power bi"],
-        "A/B Testing": ["a/b", "ab test", "experiment", "实验", "测试"],
+        "A/B Testing": ["a/b", "ab test", "experiment", "实验"],
         "User Research": ["user research", "用户研究", "用户访谈"],
         "Data Analysis": ["data analysis", "analytics", "数据分析", "指标"],
         "Product Strategy": ["roadmap", "strategy", "产品策略", "需求分析"],
         "Communication": ["communication", "stakeholder", "沟通", "协作"],
         "LLM": ["llm", "大模型", "generative ai", "ai product"],
+        "RAG": ["rag", "向量检索", "知识库"],
     }
     skills: list[str] = []
     for skill, patterns in skill_patterns.items():
@@ -613,21 +589,59 @@ def _matches_title_query(candidate: JobSearchCandidate, query_expansions: list[s
 
 
 def _source_kind(candidates: list[JobSearchCandidate]) -> str:
-    sources = {candidate.source for candidate in candidates}
-    if sources & EXTERNAL_SOURCES:
-        return "external_synced"
-    if sources:
-        return "local_seed"
-    return "empty"
+    reliabilities = {_source_reliability(candidate) for candidate in candidates}
+    if not reliabilities:
+        return "empty"
+    if len(reliabilities) == 1:
+        return next(iter(reliabilities))
+    if "live_verified" in reliabilities:
+        return "mixed_live"
+    if "web_search_candidate" in reliabilities:
+        return "mixed_web"
+    return "mixed_reference"
 
 
 def _fallback_notice(*, source_kind: str, total: int) -> str | None:
-    if source_kind == "external_synced":
+    if source_kind == "live_verified":
         return None
     if total == 0:
-        return "未命中真实招聘数据源。当前没有使用模型编造岗位，请先同步 Ashby/Greenhouse 或接入网页检索。"
-    return "当前未命中 Ashby/Greenhouse 等真实 ATS 岗位，结果来自本地种子或手工数据，不是实时市场全集。"
+        return "未命中真实岗位数据源。当前不会用模型编造岗位，请换关键词或启用联网搜索。"
+    notices = {
+        "web_search_candidate": "当前结果来自联网搜索候选，请打开原站确认岗位仍开放。",
+        "official_catalog": "当前结果主要是企业招聘入口或岗位目录，不是具体开放岗位。",
+        "market_baseline": "当前结果来自职业样例库，不是实时开放岗位。",
+        "local_reference": "当前结果来自本地参考数据，不代表实时招聘。",
+        "mixed_live": "结果混合了真实开放岗位和参考/候选数据，请以每张岗位卡片标识为准。",
+        "mixed_web": "结果混合了联网候选和参考数据，请打开原站确认岗位仍开放。",
+        "mixed_reference": "当前结果包含非实时数据，请以原站状态为准。",
+    }
+    return notices.get(source_kind, "当前结果包含非实时数据，请以原站状态为准。")
 
+
+def _source_reliability(candidate: JobSearchCandidate) -> str:
+    metadata = candidate.metadata or {}
+    explicit = metadata.get("source_reliability")
+    if isinstance(explicit, str) and explicit:
+        return explicit
+    if candidate.source in BASELINE_SOURCES:
+        return "market_baseline"
+    if candidate.source in WEB_SEARCH_SOURCES:
+        return "web_search_candidate"
+    if metadata.get("live_posting") is True or candidate.source in LIVE_VERIFIED_SOURCES:
+        return "live_verified"
+    if candidate.source in OFFICIAL_CATALOG_SOURCES:
+        return "official_catalog"
+    return "local_reference"
+
+
+def _source_notice(source_reliability: str) -> str | None:
+    notices = {
+        "web_search_candidate": "联网搜索候选，请以原站为准。",
+        "official_catalog": "企业招聘入口或目录，不保证具体岗位开放。",
+        "market_baseline": "职业样例，不是实时开放岗位。",
+        "local_reference": "本地参考数据，不代表实时招聘。",
+    }
+    return notices.get(source_reliability)
 
 def _rag_payload(*, candidate: JobSearchCandidate, job: dict[str, Any]) -> dict:
     metadata = {
@@ -639,6 +653,8 @@ def _rag_payload(*, candidate: JobSearchCandidate, job: dict[str, Any]) -> dict:
         "company": job.get("company"),
         "city": job.get("city"),
         "source": job.get("source"),
+        "source_reliability": job.get("source_reliability"),
+        "source_notice": job.get("source_notice"),
         "url": job.get("url"),
         "skills": job.get("skills") or [],
         "experience": job.get("experience"),
@@ -749,7 +765,6 @@ def _application_priority(score: float) -> str:
         return "medium"
     return "low"
 
-
 def _strengths(*, matched_skills: list[str], job: dict[str, Any]) -> list[str]:
     strengths = [f"已匹配 {skill}" for skill in matched_skills[:3]]
     if job.get("city_match_score") == 1.0:
@@ -802,6 +817,7 @@ def _normalize_experience(value: str | None) -> str | None:
     if text in {"senior", "资深", "专家"}:
         return "senior"
     return text
+
 
 
 def _normalize_skill_list(skills: tuple[str, ...]) -> list[str]:

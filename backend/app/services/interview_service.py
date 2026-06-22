@@ -8,11 +8,14 @@ from uuid import uuid4
 
 from app.agents.interview.feedback import InterviewFeedbackAgent
 from app.agents.interview.runtime import (
+    MAX_MAIN_QUESTIONS,
+    TERMINAL_STATUSES,
+    build_summary_report,
     build_summary,
     first_question,
     initialize_interview_agent_state,
-    next_planned_question,
     process_answer,
+    process_answer_with_llm,
 )
 from app.agents.runtime import AgentContext, AgentRunner
 from app.core.providers.claude_provider import ClaudeProviderError
@@ -34,7 +37,7 @@ from app.services.trace import (
 from app.tools.job_discovery import extract_skills, infer_job_type, job_type_label
 from app.tools.interview.rule_engine import build_report, evaluate_answer
 
-MAX_INTERVIEW_ROUNDS = 3
+MAX_INTERVIEW_ROUNDS = MAX_MAIN_QUESTIONS
 INTERVIEW_ASSISTANT_TYPE = "interview_assistant"
 
 # 阅读入口：这个 service 只负责“当前一场模拟面试”的状态流转。
@@ -94,10 +97,12 @@ class InterviewService:
             {
                 "role": "assistant",
                 "content": opening_question["prompt"],
-                "id": opening_question["id"],
-                "round_index": 1,
-                "question_id": opening_question["id"],
+                "id": opening_question["question_id"],
+                "round_index": opening_question["round_index"],
+                "question_id": opening_question["question_id"],
                 "message_type": "question",
+                "question_type": opening_question.get("type"),
+                "parent_question_id": opening_question.get("parent_question_id"),
                 "session_status": "waiting_user",
                 "resume_id": str(resume.id),
                 "category": opening_question.get("category"),
@@ -116,14 +121,18 @@ class InterviewService:
         session = self.interview_repository.get_by_id(session_id=session_id, user_id=user_id)
         if session is None:
             raise InterviewServiceError(status_code=404, code=5003, message="Interview session not found")
+        self._ensure_session_accepts_answer(session)
 
-        round_info = self._current_round_info(session.messages or [])
         agent_state = self._agent_state_for_session(session=session)
-        agent_update = process_answer(
+        round_info = self._current_round_info(session.messages or [], agent_state)
+        provider = get_provider()
+        agent_update = await process_answer_with_llm(
             agent_state=agent_state,
             round_index=round_info["round_index"],
             question_id=round_info["question_id"],
             answer=answer,
+            provider=provider,
+            request_id="interview-submit",
         )
         evaluation = await self._build_feedback(
             mode=session.mode,
@@ -133,8 +142,8 @@ class InterviewService:
             agent_update=agent_update,
         )
         messages = list(session.messages or [])
-        next_status = "summary" if round_info["round_index"] >= MAX_INTERVIEW_ROUNDS else "waiting_user"
-        next_question = next_planned_question(agent_update["agent_state"], round_index=min(round_info["round_index"] + 1, MAX_INTERVIEW_ROUNDS))
+        next_status = self._status_from_agent_update(agent_update)
+        next_question = agent_update.get("current_question") if next_status == "waiting_user" else None
         messages.append(
             {
                 "role": "user",
@@ -156,13 +165,18 @@ class InterviewService:
                 "id": f"assistant-{uuid4()}",
                 "feedback_score": evaluation["overall_score"],
                 "dimension_scores": evaluation["dimensions"],
-                "round_index": round_info["round_index"],
-                "question_id": round_info["question_id"],
+                "round_index": (next_question or round_info).get("round_index"),
+                "question_id": (next_question or {}).get("question_id"),
+                "message_type": "summary" if next_status == "summary" else "question",
+                "question_type": (next_question or {}).get("type"),
+                "parent_question_id": (next_question or {}).get("parent_question_id"),
                 "session_status": next_status,
                 "answer_signals": agent_update["answer_signals"],
                 "evaluation_state": agent_update["evaluation_state"],
                 "followup_strategy": agent_update["followup_strategy"],
-                "next_question_id": None if next_status == "summary" else next_question.get("id"),
+                "next_action": agent_update.get("next_action"),
+                "continue_reason": agent_update.get("continue_reason"),
+                "next_question_id": None if next_status == "summary" else (next_question or {}).get("question_id"),
             }
         )
         agent_update["agent_state"] = self._soft_compress_agent_state(agent_update["agent_state"])
@@ -183,6 +197,11 @@ class InterviewService:
             "mode": session.mode,
             **self._session_state(session.messages or [], session.report),
             "messages": session.messages or [],
+            "agent_state": (session.report or {}).get("agent_state") if isinstance(session.report, dict) else None,
+            "question_ledger": ((session.report or {}).get("agent_state") or {}).get("question_ledger") if isinstance(session.report, dict) else [],
+            "coverage_state": ((session.report or {}).get("agent_state") or {}).get("coverage_state") if isinstance(session.report, dict) else {},
+            "evaluation_state": ((session.report or {}).get("agent_state") or {}).get("evaluation_state") if isinstance(session.report, dict) else {},
+            "summary_report": (session.report or {}).get("summary_report") if isinstance(session.report, dict) else None,
         }
 
     async def stream_answer_events(self, *, user_id: str, session_id: str, answer: str) -> AsyncIterator[dict[str, Any]]:
@@ -200,7 +219,9 @@ class InterviewService:
         provider = get_provider()
         feedback_agent = InterviewFeedbackAgent()
         agent_context = AgentContext(provider=provider, request_id=request_id, assistant_type=INTERVIEW_ASSISTANT_TYPE)
-        round_info = self._current_round_info(session.messages or [])
+        self._ensure_session_accepts_answer(session)
+        agent_state = self._agent_state_for_session(session=session)
+        round_info = self._current_round_info(session.messages or [], agent_state)
         question = round_info["question"]
         job = self.job_repository.get_by_id(job_id=str(session.job_id))
         memory_context = self._load_interview_memory(
@@ -210,12 +231,13 @@ class InterviewService:
         )
         memory_snapshot_content = self._load_interview_memory_snapshot_content(user_id=user_id)
         rule_feedback = evaluate_answer(answer, mode=session.mode)
-        agent_state = self._agent_state_for_session(session=session)
-        agent_update = process_answer(
+        agent_update = await process_answer_with_llm(
             agent_state=agent_state,
             round_index=round_info["round_index"],
             question_id=round_info["question_id"],
             answer=answer,
+            provider=provider,
+            request_id=request_id,
         )
 
         yield stream_event(
@@ -245,6 +267,7 @@ class InterviewService:
                 "agent": {
                     "difficulty": agent_update["difficulty"],
                     "followup_strategy": agent_update["followup_strategy"],
+                    "next_action": agent_update.get("next_action"),
                 },
             },
         )
@@ -306,8 +329,8 @@ class InterviewService:
                 )
 
         messages = list(session.messages or [])
-        next_status = "summary" if round_info["round_index"] >= MAX_INTERVIEW_ROUNDS else "waiting_user"
-        next_question = next_planned_question(agent_update["agent_state"], round_index=min(round_info["round_index"] + 1, MAX_INTERVIEW_ROUNDS))
+        next_status = self._status_from_agent_update(agent_update)
+        next_question = agent_update.get("current_question") if next_status == "waiting_user" else None
         messages.append(
             {
                 "role": "user",
@@ -328,13 +351,18 @@ class InterviewService:
                 "dimension_scores": rule_feedback["dimensions"],
                 "source": source,
                 "status": status,
-                "round_index": round_info["round_index"],
-                "question_id": round_info["question_id"],
+                "round_index": (next_question or round_info).get("round_index"),
+                "question_id": (next_question or {}).get("question_id"),
+                "message_type": "summary" if next_status == "summary" else "question",
+                "question_type": (next_question or {}).get("type"),
+                "parent_question_id": (next_question or {}).get("parent_question_id"),
                 "session_status": next_status,
                 "answer_signals": agent_update["answer_signals"],
                 "evaluation_state": agent_update["evaluation_state"],
                 "followup_strategy": agent_update["followup_strategy"],
-                "next_question_id": None if next_status == "summary" else next_question.get("id"),
+                "next_action": agent_update.get("next_action"),
+                "continue_reason": agent_update.get("continue_reason"),
+                "next_question_id": None if next_status == "summary" else (next_question or {}).get("question_id"),
             }
         )
         agent_update["agent_state"] = self._soft_compress_agent_state(agent_update["agent_state"])
@@ -392,6 +420,14 @@ class InterviewService:
                     "evaluation_state": agent_update["evaluation_state"],
                     "difficulty": agent_update["difficulty"],
                     "followup_strategy": agent_update["followup_strategy"],
+                    "next_action": agent_update.get("next_action"),
+                    "continue_reason": agent_update.get("continue_reason"),
+                    "current_question_id": (next_question or {}).get("question_id"),
+                    "main_question_count": int(agent_update["agent_state"].get("main_question_count") or 0),
+                    "probe_count": int(agent_update["agent_state"].get("probe_count") or 0),
+                    "coverage_state": agent_update["agent_state"].get("coverage_state") or {},
+                    "evaluation_source": agent_update.get("source"),
+                    "ended_by": None if next_status != "summary" else "agent",
                 },
             },
         )
@@ -406,15 +442,54 @@ class InterviewService:
         except ValueError as exc:
             raise InterviewServiceError(status_code=400, code=5002, message=str(exc)) from exc
 
-        existing_agent_state = (session.report or {}).get("agent_state") if isinstance(session.report, dict) else None
+        existing_report = session.report if isinstance(session.report, dict) else {}
+        existing_agent_state = existing_report.get("agent_state")
         if existing_agent_state:
             report["agent_state"] = existing_agent_state
             report["agent_summary"] = build_summary(existing_agent_state)
+            report["summary_report"] = existing_report.get("summary_report") or build_summary_report(
+                existing_agent_state,
+                ended_by="user" if existing_report.get("status") == "user_stopped" else "agent",
+            )
         session = self.interview_repository.save_report(session=session, report=report)
         return {
             "session_id": str(session.id),
             **(session.report or {}),
         }
+
+    def finish_session(self, *, user_id: str, session_id: str) -> dict:
+        session = self.interview_repository.get_by_id(session_id=session_id, user_id=user_id)
+        if session is None:
+            raise InterviewServiceError(status_code=404, code=5003, message="Interview session not found")
+        report = session.report if isinstance(session.report, dict) else {}
+        status = report.get("status")
+        if status in {"summary_ready", "finished", "user_stopped"}:
+            return self.get_session(user_id=user_id, session_id=session_id)
+
+        agent_state = self._agent_state_for_session(session=session)
+        agent_state["interview_status"] = "user_stopped"
+        agent_state["current_question"] = None
+        summary_report = build_summary_report(agent_state, ended_by="user")
+        messages = list(session.messages or [])
+        messages.append(
+            {
+                "role": "assistant",
+                "content": self._summary_prompt(agent_state),
+                "id": f"assistant-{uuid4()}",
+                "message_type": "summary",
+                "session_status": "user_stopped",
+                "question_id": None,
+                "round_index": int(agent_state.get("main_question_count") or 1),
+            }
+        )
+        session = self.interview_repository.save_messages(session=session, messages=messages)
+        session = self.interview_repository.save_report(
+            session=session,
+            report=self._state_report(messages=messages, status="user_stopped", agent_state=agent_state, ended_by="user"),
+        )
+        session.report["summary_report"] = summary_report
+        session = self.interview_repository.save_report(session=session, report=session.report)
+        return self.get_session(user_id=user_id, session_id=session_id)
 
     def get_session(self, *, user_id: str, session_id: str) -> dict:
         session = self.interview_repository.get_by_id(session_id=session_id, user_id=user_id)
@@ -434,6 +509,10 @@ class InterviewService:
             "messages": session.messages or [],
             "report": session.report,
             "agent_state": (session.report or {}).get("agent_state") if isinstance(session.report, dict) else None,
+            "question_ledger": ((session.report or {}).get("agent_state") or {}).get("question_ledger") if isinstance(session.report, dict) else [],
+            "coverage_state": ((session.report or {}).get("agent_state") or {}).get("coverage_state") if isinstance(session.report, dict) else {},
+            "evaluation_state": ((session.report or {}).get("agent_state") or {}).get("evaluation_state") if isinstance(session.report, dict) else {},
+            "summary_report": (session.report or {}).get("summary_report") if isinstance(session.report, dict) else None,
         }
 
     def _session_payload(self, *, session, job, resume) -> dict[str, Any]:
@@ -450,6 +529,10 @@ class InterviewService:
             "messages": session.messages or [],
             "report": session.report,
             "agent_state": report.get("agent_state"),
+            "question_ledger": (report.get("agent_state") or {}).get("question_ledger") if isinstance(report.get("agent_state"), dict) else [],
+            "coverage_state": (report.get("agent_state") or {}).get("coverage_state") if isinstance(report.get("agent_state"), dict) else {},
+            "evaluation_state": (report.get("agent_state") or {}).get("evaluation_state") if isinstance(report.get("agent_state"), dict) else {},
+            "summary_report": report.get("summary_report"),
         }
 
     def list_sessions(self, *, user_id: str, limit: int = 30) -> dict[str, Any]:
@@ -477,7 +560,7 @@ class InterviewService:
             "session_id": str(session.id),
             "mode": session.mode,
             "job_id": str(session.job_id),
-            "job_title": job.title if job else "鏈煡宀椾綅",
+            "job_title": job.title if job else "未知岗位",
             "company": job.company if job else None,
             "resume_id": str(session.resume_id) if session.resume_id else None,
             "resume_file_name": resume.file_name if resume else None,
@@ -485,9 +568,9 @@ class InterviewService:
             "round_index": state["round_index"],
             "max_rounds": state["max_rounds"],
             "preview": last_message[:80],
-            "summary": f"{job.company if job else ''} {job.title if job else '妯℃嫙闈㈣瘯'}".strip(),
+            "summary": f"{job.company if job else ''} {job.title if job else '模拟面试'}".strip(),
             "last_question": last_question[:120] or last_message[:120],
-            "completion": f"{answered}/{MAX_INTERVIEW_ROUNDS} rounds",
+            "completion": f"主问题 {state['round_index']}/{state['max_rounds']}",
             "started_at": session.started_at.isoformat() if session.started_at else None,
         }
 
@@ -641,26 +724,39 @@ class InterviewService:
             return "围绕财务/行业分析、风险判断、Excel 建模和材料表达追问。"
         return "围绕岗位 JD 的核心职责、项目证据和可量化结果追问。"
 
-    def _current_round_info(self, messages: list[dict]) -> dict[str, Any]:
-        answered_rounds = [item for item in messages if item.get("role") == "user" and item.get("round_index")]
-        round_index = min(len(answered_rounds) + 1, MAX_INTERVIEW_ROUNDS)
-        question_id = f"q-{round_index}"
-        question = ""
+    def _current_round_info(self, messages: list[dict], agent_state: dict[str, Any] | None = None) -> dict[str, Any]:
+        state = agent_state or {}
+        current = state.get("current_question") if isinstance(state, dict) else None
+        if isinstance(current, dict) and current.get("prompt"):
+            return {
+                "round_index": int(current.get("round_index") or state.get("main_question_count") or 1),
+                "question_id": str(current.get("question_id") or current.get("id")),
+                "question": str(current.get("prompt") or ""),
+                "question_type": current.get("type") or "main",
+            }
         for item in reversed(messages):
-            if item.get("role") == "assistant" and item.get("round_index") == round_index:
-                question = str(item.get("content") or "")
-                question_id = str(item.get("question_id") or question_id)
-                break
-        if not question:
-            question = "请继续围绕目标岗位回答一个具体项目案例。"
-        return {"round_index": round_index, "question_id": question_id, "question": question}
+            if item.get("role") == "assistant" and item.get("message_type") == "question":
+                return {
+                    "round_index": int(item.get("round_index") or 1),
+                    "question_id": str(item.get("question_id") or item.get("id") or "q-1"),
+                    "question": str(item.get("content") or ""),
+                    "question_type": item.get("question_type") or "main",
+                }
+        return {"round_index": 1, "question_id": "q-1", "question": "请继续围绕目标岗位回答一个具体项目案例。", "question_type": "main"}
 
     def _session_state(self, messages: list[dict], report: dict | None) -> dict[str, Any]:
-        answered_count = len([item for item in messages if item.get("role") == "user"])
+        agent_state = (report or {}).get("agent_state") if isinstance(report, dict) else {}
+        if not isinstance(agent_state, dict):
+            agent_state = {}
+        main_question_count = int(agent_state.get("main_question_count") or len([item for item in messages if item.get("role") == "assistant" and item.get("question_type") == "main"]) or 1)
         stored_status = (report or {}).get("status")
         if stored_status == "summary_ready":
             status = "summary"
-        elif answered_count >= MAX_INTERVIEW_ROUNDS:
+        elif stored_status in {"user_stopped", "finished"}:
+            status = stored_status
+        elif stored_status in {"waiting_user", "evaluating", "asking"}:
+            status = stored_status
+        elif agent_state.get("interview_status") in TERMINAL_STATUSES:
             status = "summary"
         elif messages and messages[-1].get("role") == "assistant":
             status = "waiting_user"
@@ -670,11 +766,13 @@ class InterviewService:
             status = "asking"
         return {
             "status": status,
-            "round_index": min(max(answered_count + 1, 1), MAX_INTERVIEW_ROUNDS) if status != "summary" else MAX_INTERVIEW_ROUNDS,
+            "round_index": main_question_count,
             "max_rounds": MAX_INTERVIEW_ROUNDS,
+            "main_question_count": main_question_count,
+            "probe_count": int(agent_state.get("probe_count") or 0),
         }
 
-    def _state_report(self, *, messages: list[dict], status: str, agent_state: dict[str, Any] | None = None) -> dict[str, Any]:
+    def _state_report(self, *, messages: list[dict], status: str, agent_state: dict[str, Any] | None = None, ended_by: str | None = None) -> dict[str, Any]:
         state = self._session_state(messages, {"status": "summary_ready"} if status == "summary" else {"status": status})
         scores = [item.get("feedback_score") for item in messages if isinstance(item.get("feedback_score"), (int, float))]
         average_score = round(sum(scores) / len(scores), 2) if scores else None
@@ -686,8 +784,9 @@ class InterviewService:
         }
         if agent_state is not None:
             report["agent_state"] = agent_state
-            if status == "summary":
+            if status in {"summary", "user_stopped"}:
                 report["agent_summary"] = build_summary(agent_state)
+                report["summary_report"] = build_summary_report(agent_state, ended_by=ended_by or "agent")
         return report
 
     @staticmethod
@@ -795,6 +894,26 @@ class InterviewService:
             resume=resume,
             round_type=self._round_type_from_mode(session.mode),
         )
+
+    def _ensure_session_accepts_answer(self, session) -> None:
+        report = session.report if isinstance(session.report, dict) else {}
+        status = str(report.get("status") or "")
+        agent_state = report.get("agent_state") if isinstance(report.get("agent_state"), dict) else {}
+        agent_status = str((agent_state or {}).get("interview_status") or "")
+        if status in {"summary_ready", "user_stopped", "finished"} or agent_status in TERMINAL_STATUSES:
+            raise InterviewServiceError(status_code=400, code=5004, message="Interview already finished")
+
+    @staticmethod
+    def _status_from_agent_update(agent_update: dict[str, Any]) -> str:
+        agent_state = agent_update.get("agent_state") or {}
+        status = str(agent_state.get("interview_status") or "")
+        if status in {"summary_ready", "summary"}:
+            return "summary"
+        if status == "user_stopped":
+            return "user_stopped"
+        if agent_update.get("next_action") == "summarize":
+            return "summary"
+        return "waiting_user"
 
     @staticmethod
     def _round_type_from_mode(mode: str) -> str:

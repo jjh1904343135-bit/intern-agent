@@ -1,10 +1,108 @@
-from __future__ import annotations
+﻿from __future__ import annotations
+
+import json
+import re
+from typing import Any
 
 from app.agents.interview.models import AnswerSignals, EvaluationState
 from app.agents.interview.tools import _extract_all_skills
+from app.core.providers.base import LLMProvider
+from app.prompts import PromptRegistry
+from app.utils.llm_json import LLMJsonError, extract_json_object
+
+
+class InterviewAnswerEvaluationService:
+    """LLM-first answer evaluator; deterministic scoring is only a fallback."""
+
+    def __init__(self, *, provider: LLMProvider, enabled: bool = True) -> None:
+        self.provider = provider
+        self.enabled = enabled
+
+    async def evaluate(
+        self,
+        *,
+        answer: str,
+        planned_question: dict,
+        job_profile: dict,
+        current_evaluation: dict | None,
+        current_difficulty: int,
+        request_id: str | None = None,
+    ) -> dict[str, Any]:
+        fallback = fallback_evaluation_decision(
+            answer=answer,
+            planned_question=planned_question,
+            job_profile=job_profile,
+            current_evaluation=current_evaluation,
+            current_difficulty=current_difficulty,
+        )
+        if not self.enabled or self.provider.name.lower() == "mock":
+            return fallback
+
+        try:
+            rendered = PromptRegistry().render(
+                "interview/answer_eval",
+                {
+                    "answer": answer,
+                    "planned_question": json.dumps(planned_question, ensure_ascii=False),
+                    "job_profile": json.dumps(job_profile, ensure_ascii=False),
+                    "current_evaluation": json.dumps(current_evaluation or {}, ensure_ascii=False),
+                    "current_difficulty": current_difficulty,
+                },
+            )
+            payload = extract_json_object(
+                await self.provider.generate(
+                    f"{rendered.system}\n\n{rendered.user}",
+                    temperature=0.0,
+                    max_tokens=1000,
+                    request_id=request_id,
+                )
+            )
+        except (LLMJsonError, Exception):
+            return fallback
+
+        try:
+            signals = _signals_from_payload(payload.get("answer_signals") or {})
+            evaluation = _evaluation_from_payload(payload.get("evaluation_state") or {}, current=current_evaluation)
+            strategy = _safe_strategy(payload.get("followup_strategy")) or fallback["followup_strategy"]
+            difficulty = _score(payload.get("difficulty"), default=current_difficulty)
+            next_prompt = (
+                str(payload.get("next_prompt") or "").strip()
+                or str((payload.get("next_question") or {}).get("prompt") or "").strip()
+                or build_followup_prompt(
+                    strategy=strategy,
+                    planned_question=planned_question,
+                    answer_signals=signals,
+                    difficulty=difficulty,
+                )
+            )
+            next_action = _safe_next_action(payload.get("next_action")) or fallback["next_action"]
+            next_question = _question_from_payload(
+                payload.get("next_question"),
+                fallback=fallback["next_question"],
+                next_prompt=next_prompt,
+                next_action=next_action,
+                difficulty=difficulty,
+            )
+        except Exception:
+            return fallback
+
+        return {
+            "source": "llm",
+            "answer_signals": signals,
+            "evaluation_state": evaluation,
+            "followup_strategy": strategy,
+            "difficulty": difficulty,
+            "next_action": next_action,
+            "continue_reason": str(payload.get("continue_reason") or fallback["continue_reason"]).strip()[:300],
+            "coverage_update": payload.get("coverage_update") if isinstance(payload.get("coverage_update"), dict) else {},
+            "next_question": next_question,
+            "next_prompt": next_prompt[:1000],
+        }
 
 
 def analyze_answer(*, answer: str, planned_question: dict, job_profile: dict) -> AnswerSignals:
+    """Fallback signal extraction; intentionally generic so non-technical roles are not penalized."""
+
     text = answer.strip()
     mentioned_skills = _extract_all_skills(text)
     expected = [str(item) for item in planned_question.get("ideal_signals") or []]
@@ -12,8 +110,10 @@ def analyze_answer(*, answer: str, planned_question: dict, job_profile: dict) ->
     red_flags: list[str] = []
     if len(text) < 30:
         red_flags.append("回答过短")
-    if not any(token in text for token in ["我", "负责", "主导", "实现", "设计"]):
-        red_flags.append("个人贡献不清晰")
+    if not _has_ownership_signal(text):
+        red_flags.append("个人贡献边界不清晰")
+    if not _has_specific_evidence(text):
+        red_flags.append("缺少具体场景或结果证据")
 
     return AnswerSignals(
         completeness=_score_by_length(text),
@@ -27,23 +127,65 @@ def analyze_answer(*, answer: str, planned_question: dict, job_profile: dict) ->
     )
 
 
+def fallback_evaluation_decision(
+    *,
+    answer: str,
+    planned_question: dict,
+    job_profile: dict,
+    current_evaluation: dict | None,
+    current_difficulty: int,
+) -> dict[str, Any]:
+    signals = analyze_answer(answer=answer, planned_question=planned_question, job_profile=job_profile)
+    evaluation = update_evaluation_state(current=current_evaluation, answer_signals=signals, planned_question=planned_question)
+    difficulty = adjust_difficulty(current_difficulty=current_difficulty, answer_signals=signals)
+    strategy = select_followup_strategy(answer_signals=signals, difficulty=difficulty)
+    next_action = "ask_probe" if strategy in {"clarify", "drill_down"} else "ask_main_question"
+    next_prompt = build_followup_prompt(
+        strategy=strategy,
+        planned_question=planned_question,
+        answer_signals=signals,
+        difficulty=difficulty,
+    )
+    skill_tag = str(planned_question.get("skill_tag") or "岗位能力")
+    return {
+        "source": "rule_fallback",
+        "answer_signals": signals,
+        "evaluation_state": evaluation,
+        "followup_strategy": strategy,
+        "difficulty": difficulty,
+        "next_action": next_action,
+        "continue_reason": "规则兜底判断当前还需要继续收集面试证据。",
+        "coverage_update": {},
+        "next_question": {
+            "type": "probe" if next_action == "ask_probe" else "main",
+            "prompt": next_prompt,
+            "category": planned_question.get("category") or "experience",
+            "skill_tag": skill_tag,
+            "ideal_signals": planned_question.get("ideal_signals") or [],
+            "followup_axes": planned_question.get("followup_axes") or [],
+            "difficulty": difficulty,
+        },
+        "next_prompt": next_prompt,
+    }
+
+
 def update_evaluation_state(*, current: dict | None, answer_signals: AnswerSignals, planned_question: dict) -> EvaluationState:
     previous = EvaluationState(**{**EvaluationState().to_dict(), **(current or {})})
     evidence = list(previous.evidence or [])
     skill_tag = str(planned_question.get("skill_tag") or "岗位能力")
     if answer_signals.mentioned_skills:
-        evidence.append(f"回答中提到 {skill_tag} 相关技能：{'、'.join(answer_signals.mentioned_skills[:4])}")
+        evidence.append(f"回答中提到 {skill_tag} 相关能力：{'、'.join(answer_signals.mentioned_skills[:4])}")
     if answer_signals.red_flags:
         evidence.append(f"风险：{'、'.join(answer_signals.red_flags)}")
 
     return EvaluationState(
-        technical_depth=max(previous.technical_depth, answer_signals.depth),
-        practical_experience=max(previous.practical_experience, answer_signals.specificity),
-        communication=max(previous.communication, answer_signals.completeness),
-        problem_solving=max(previous.problem_solving, answer_signals.correctness),
-        ownership=max(previous.ownership, answer_signals.ownership),
-        role_fit=max(previous.role_fit, min(5, len(answer_signals.mentioned_skills) + 1)),
-        confidence=max(previous.confidence, round((answer_signals.completeness + answer_signals.specificity) / 2)),
+        technical_depth=_blend_score(previous.technical_depth, answer_signals.depth),
+        practical_experience=_blend_score(previous.practical_experience, answer_signals.specificity),
+        communication=_blend_score(previous.communication, answer_signals.completeness),
+        problem_solving=_blend_score(previous.problem_solving, answer_signals.correctness),
+        ownership=_blend_score(previous.ownership, answer_signals.ownership),
+        role_fit=_blend_score(previous.role_fit, min(5, max(1, len(answer_signals.mentioned_skills) + 1))),
+        confidence=_blend_score(previous.confidence, round((answer_signals.completeness + answer_signals.specificity) / 2)),
         evidence=evidence[-8:],
     )
 
@@ -51,18 +193,22 @@ def update_evaluation_state(*, current: dict | None, answer_signals: AnswerSigna
 def select_followup_strategy(*, answer_signals: AnswerSignals, difficulty: int) -> str:
     if answer_signals.completeness <= 2 or "回答过短" in answer_signals.red_flags:
         return "clarify"
-    if difficulty >= 4 and answer_signals.correctness >= 4:
-        return "transfer"
     if answer_signals.depth <= 2 and answer_signals.specificity < 4:
         return "drill_down"
+    if difficulty >= 4 and answer_signals.correctness >= 4:
+        return "transfer"
     return "challenge"
 
 
 def adjust_difficulty(*, current_difficulty: int, answer_signals: AnswerSignals) -> int:
-    average = (answer_signals.completeness + answer_signals.correctness + answer_signals.depth + answer_signals.specificity + answer_signals.ownership) / 5
-    if answer_signals.specificity >= 4 or answer_signals.depth >= 4:
-        return min(5, current_difficulty + 1)
-    if average >= 4:
+    average = (
+        answer_signals.completeness
+        + answer_signals.correctness
+        + answer_signals.depth
+        + answer_signals.specificity
+        + answer_signals.ownership
+    ) / 5
+    if answer_signals.specificity >= 4 or answer_signals.depth >= 4 or average >= 4:
         return min(5, current_difficulty + 1)
     if average <= 2 and (answer_signals.completeness <= 2 or "回答过短" in answer_signals.red_flags):
         return max(1, current_difficulty - 1)
@@ -70,13 +216,13 @@ def adjust_difficulty(*, current_difficulty: int, answer_signals: AnswerSignals)
 
 
 def build_followup_prompt(*, strategy: str, planned_question: dict, answer_signals: AnswerSignals, difficulty: int) -> str:
-    skill = str(planned_question.get("skill_tag") or "这个点")
+    skill = str(planned_question.get("skill_tag") or "这个能力点")
     if strategy == "clarify":
         return f"你刚才提到的 {skill} 还比较概括。请补一个具体场景：目标是什么、你做了什么、结果如何？"
     if strategy == "drill_down":
-        return f"继续下钻 {skill}：为什么这样设计？如果延迟、成本或准确率出现问题，你会优先改哪里？"
+        return f"继续下钻 {skill}：为什么这样处理？如果目标、资源或约束变化，你会优先调整哪里？"
     if strategy == "transfer":
-        return f"把你刚才的方法迁移到一个更复杂的新业务里还成立吗？请说明需要调整的边界和 guardrails。"
+        return f"把你刚才的方法迁移到一个更复杂的新场景里还成立吗？请说明需要调整的边界和风险控制。"
     return f"我挑战一下你的方案：如果 {skill} 的关键假设不成立，你会如何发现并修正？"
 
 
@@ -98,18 +244,125 @@ def _score_expected_hits(*, text: str, expected: list[str]) -> int:
 
 
 def _score_depth(text: str) -> int:
-    keywords = ["为什么", "取舍", "延迟", "指标", "评测", "失败", "缓存", "索引", "guardrail", "监控"]
+    keywords = [
+        "为什么",
+        "取舍",
+        "权衡",
+        "指标",
+        "复盘",
+        "风险",
+        "失败",
+        "验证",
+        "边界",
+        "成本",
+        "guardrail",
+        "监控",
+    ]
     hits = sum(1 for item in keywords if item.lower() in text.lower())
     return min(5, max(1, hits + 2))
 
 
 def _score_specificity(text: str) -> int:
-    keywords = ["fastapi", "qdrant", "rag", "pytest", "docker", "redis", "sql", "sse", "指标", "测试"]
-    hits = sum(1 for item in keywords if item in text.lower())
+    has_number = bool(re.search(r"\d", text))
+    evidence_words = ["项目", "用户", "客户", "接口", "流程", "指标", "上线", "交付", "增长", "转化", "测试", "复盘"]
+    hits = sum(1 for item in evidence_words if item in text)
+    if has_number:
+        hits += 1
     return min(5, max(1, hits + 1))
 
 
 def _score_ownership(text: str) -> int:
-    keywords = ["我负责", "我主导", "我实现", "我设计", "我会", "我在"]
-    hits = sum(1 for item in keywords if item in text)
+    ownership_words = ["我负责", "我主导", "我设计", "我实现", "我推动", "我协调", "我验证", "我复盘", "我的职责"]
+    hits = sum(1 for item in ownership_words if item in text)
     return min(5, max(1, hits + 1))
+
+
+def _has_ownership_signal(text: str) -> bool:
+    return any(item in text for item in ["我负责", "我主导", "我设计", "我实现", "我推动", "我协调", "我的职责"])
+
+
+def _has_specific_evidence(text: str) -> bool:
+    return bool(re.search(r"\d", text)) or any(item in text for item in ["项目", "场景", "结果", "指标", "用户", "上线", "交付", "复盘"])
+
+
+def _signals_from_payload(payload: dict[str, Any]) -> AnswerSignals:
+    return AnswerSignals(
+        completeness=_score(payload.get("completeness"), default=2),
+        correctness=_score(payload.get("correctness"), default=2),
+        depth=_score(payload.get("depth"), default=2),
+        specificity=_score(payload.get("specificity"), default=2),
+        ownership=_score(payload.get("ownership"), default=2),
+        red_flags=_list_of_text(payload.get("red_flags"), limit=6),
+        mentioned_skills=_list_of_text(payload.get("mentioned_skills"), limit=10),
+        missing_expected_points=_list_of_text(payload.get("missing_expected_points"), limit=8),
+    )
+
+
+def _evaluation_from_payload(payload: dict[str, Any], *, current: dict | None) -> EvaluationState:
+    previous = EvaluationState(**{**EvaluationState().to_dict(), **(current or {})})
+    evidence = _list_of_text(payload.get("evidence"), limit=10) or list(previous.evidence or [])
+    return EvaluationState(
+        technical_depth=_score(payload.get("technical_depth"), default=previous.technical_depth),
+        practical_experience=_score(payload.get("practical_experience"), default=previous.practical_experience),
+        communication=_score(payload.get("communication"), default=previous.communication),
+        problem_solving=_score(payload.get("problem_solving"), default=previous.problem_solving),
+        ownership=_score(payload.get("ownership"), default=previous.ownership),
+        role_fit=_score(payload.get("role_fit"), default=previous.role_fit),
+        confidence=_score(payload.get("confidence"), default=previous.confidence),
+        evidence=evidence[-10:],
+    )
+
+
+def _score(value: Any, *, default: int) -> int:
+    try:
+        return max(1, min(5, int(round(float(value)))))
+    except (TypeError, ValueError):
+        return max(1, min(5, int(default)))
+
+
+def _safe_strategy(value: Any) -> str | None:
+    text = str(value or "").strip()
+    return text if text in {"clarify", "drill_down", "challenge", "transfer"} else None
+
+
+def _safe_next_action(value: Any) -> str | None:
+    text = str(value or "").strip()
+    return text if text in {"ask_main_question", "ask_probe", "summarize"} else None
+
+
+def _question_from_payload(
+    value: Any,
+    *,
+    fallback: dict,
+    next_prompt: str,
+    next_action: str,
+    difficulty: int,
+) -> dict:
+    payload = value if isinstance(value, dict) else {}
+    return {
+        "type": payload.get("type") or ("probe" if next_action == "ask_probe" else "main"),
+        "prompt": str(payload.get("prompt") or next_prompt).strip()[:1000],
+        "category": payload.get("category") or fallback.get("category") or "experience",
+        "skill_tag": payload.get("skill_tag") or fallback.get("skill_tag") or "岗位能力",
+        "ideal_signals": _list_of_text(payload.get("ideal_signals"), limit=8) or fallback.get("ideal_signals") or [],
+        "followup_axes": _list_of_text(payload.get("followup_axes"), limit=6) or fallback.get("followup_axes") or [],
+        "difficulty": _score(payload.get("difficulty"), default=difficulty),
+    }
+
+
+def _blend_score(previous: int, current: int) -> int:
+    """Allow scores to move down while keeping one weak answer from dominating the whole interview."""
+    if previous <= 1:
+        return _score(current, default=current)
+    return _score((float(previous) * 0.55) + (float(current) * 0.45), default=current)
+
+
+def _list_of_text(value: Any, *, limit: int) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    result: list[str] = []
+    for item in value:
+        text = str(item or "").strip()
+        if text and text not in result:
+            result.append(text[:120])
+    return result[:limit]

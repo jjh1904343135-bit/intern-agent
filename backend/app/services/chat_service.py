@@ -1,6 +1,7 @@
 ﻿from __future__ import annotations
 
 import asyncio
+import inspect
 import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -9,7 +10,7 @@ from urllib.parse import quote_plus
 from uuid import uuid4
 
 from app.agents.chat import ChatAssistantAgent
-from app.agents.chat.complexity import AGENTIC_TASK, ChatComplexityClassifier
+from app.agents.chat.complexity import AGENTIC_TASK, ChatComplexityService
 from app.agents.chat.context_budget import ChatContextBudget, context_compression_metadata, maybe_compress_context
 from app.agents.chat.planner import ChatPlannerService
 from app.agents.runtime import AgentContext, AgentLifecycleRecorder, AgentRunner
@@ -25,7 +26,7 @@ from app.services.ai_assistant_file_memory import AIMemoryFileService
 from app.services.assistant_memory_command_service import AssistantMemoryCommandService
 from app.services.assistant_memory_markdown_service import AssistantMemoryMarkdownService
 from app.services.chat_output_format import format_assistant_plain_text
-from app.services.chat_tool_service import ChatToolExecutor, city_from_message, keyword_from_message
+from app.services.chat_tool_service import ChatToolArgumentExtractor, ChatToolExecutor, city_from_message, keyword_from_message
 from app.services.citation_protocol import build_citation_protocol, normalize_knowledge_citations
 from app.services.scheduled_task_service import ScheduledTaskChatResult, ScheduledTaskService
 from app.services.streaming import chunk_text, encode_sse_event, stream_event
@@ -101,12 +102,14 @@ class ChatService:
                 return
         # 定时任务会改变任务表和收件箱状态，所以必须在普通模型生成前拦截。
         if action == "send" and not skip_scheduled_task_detection:
-            scheduled_result = ScheduledTaskService(repository=ScheduledTaskRepository(self.chat_repository.db)).handle_chat_message(
+            scheduled_result = await ScheduledTaskService(repository=ScheduledTaskRepository(self.chat_repository.db)).handle_chat_message_async(
                 user_id=user_id,
                 message=effective_message,
                 session_id=conversation_id,
                 channel=channel,
                 telegram_chat_id=telegram_chat_id,
+                provider=provider,
+                request_id=request_id,
             )
             if scheduled_result.handled:
                 async for event in self._stream_scheduled_task_result(
@@ -121,7 +124,12 @@ class ChatService:
                     yield event
                 return
         # 轻量问题直接回答；求职任务、技术问题、岗位搜索等进入 Supervisor + 工具链路。
-        complexity = ChatComplexityClassifier().classify(effective_message)
+        complexity_decision = await ChatComplexityService(provider=provider).classify(
+            effective_message,
+            history=history,
+            request_id=request_id,
+        )
+        complexity = complexity_decision.complexity
         file_memory_service = AIMemoryFileService()
         file_memory_context = file_memory_service.read_context(user_id=user_id, session_id=conversation_id)
         memory_context = file_memory_service.public_context_metadata(file_memory_context)
@@ -184,6 +192,9 @@ class ChatService:
                 "memory_scope": self._memory_scope(),
                 "memory_used": memory_context,
                 "complexity": complexity,
+                "complexity_source": complexity_decision.source,
+                "complexity_confidence": complexity_decision.confidence,
+                "complexity_fallback_reason": complexity_decision.fallback_reason,
                 "prompt_template_id": base_turn.prompt_template_id,
                 "prompt_template_version": base_turn.prompt_template_version,
                 "planner_source": base_turn.plan_source,
@@ -194,11 +205,31 @@ class ChatService:
             },
         )
 
-        tool_context = (
-            self._run_tools(user_id=user_id, intent=base_turn.intent, message=effective_message, tools=base_turn.tools)
+        tool_args = (
+            await ChatToolArgumentExtractor(provider=provider).extract(
+                message=effective_message,
+                intent=base_turn.intent,
+                tools=base_turn.tools,
+                request_id=request_id,
+            )
             if complexity == AGENTIC_TASK
             else {}
         )
+        if complexity == AGENTIC_TASK:
+            maybe_tool_context = self._run_tools(
+                user_id=user_id,
+                intent=base_turn.intent,
+                message=effective_message,
+                tools=base_turn.tools,
+                tool_args=tool_args,
+                provider=provider,
+                request_id=request_id,
+            )
+            tool_context = await maybe_tool_context if inspect.isawaitable(maybe_tool_context) else maybe_tool_context
+        else:
+            tool_context = {}
+        if tool_args:
+            tool_context["tool_args"] = tool_args
         tool_context["assistant_memory"] = memory_context
         tool_context["assistant_file_memory"] = {"content": file_memory_context.get("summary_text", "")}
         if complexity == AGENTIC_TASK and (memory_snapshot_content := self._load_assistant_memory_snapshot_content(user_id=user_id)):
@@ -252,6 +283,13 @@ class ChatService:
         delta_count = 0
 
         runtime_metadata_patch: dict[str, Any] = {"agent_runtime": "custom", "context_compression": context_compression}
+        if complexity_decision.source:
+            runtime_metadata_patch["complexity_source"] = complexity_decision.source
+            runtime_metadata_patch["complexity_confidence"] = complexity_decision.confidence
+        if complexity_decision.fallback_reason:
+            runtime_metadata_patch["complexity_fallback_reason"] = complexity_decision.fallback_reason
+        if tool_args:
+            runtime_metadata_patch["tool_args_summary"] = self._tool_args_summary(tool_args)
 
         try:
             agent_context = AgentContext(provider=provider, request_id=request_id, assistant_type=AI_ASSISTANT_TYPE)
@@ -937,6 +975,20 @@ class ChatService:
         return summary
 
     @staticmethod
+    def _tool_args_summary(tool_args: dict[str, Any]) -> dict[str, Any]:
+        summary: dict[str, Any] = {}
+        if job_args := tool_args.get("job_search"):
+            summary["job_search"] = {
+                "keyword": job_args.get("keyword"),
+                "city": job_args.get("city"),
+                "experience": job_args.get("experience"),
+                "skills": list(job_args.get("skills") or [])[:8],
+            }
+        if knowledge_args := tool_args.get("knowledge_search"):
+            summary["knowledge_search"] = {"query": knowledge_args.get("query")}
+        return summary
+
+    @staticmethod
     def _knowledge_references(tool_context: dict[str, Any]) -> dict[str, Any]:
         knowledge = tool_context.get("knowledge_search") or {}
         hits = list(knowledge.get("hits") or [])
@@ -962,8 +1014,26 @@ class ChatService:
             ],
         }
 
-    def _run_tools(self, *, user_id: str, intent: str, message: str, tools: list[str]) -> dict[str, Any]:
-        return ChatToolExecutor(db=self.chat_repository.db).run(user_id=user_id, intent=intent, message=message, tools=tools)
+    async def _run_tools(
+        self,
+        *,
+        user_id: str,
+        intent: str,
+        message: str,
+        tools: list[str],
+        tool_args: dict[str, Any] | None = None,
+        provider=None,
+        request_id: str | None = None,
+    ) -> dict[str, Any]:
+        return await ChatToolExecutor(db=self.chat_repository.db).run_async(
+            user_id=user_id,
+            intent=intent,
+            message=message,
+            tools=tools,
+            tool_args=tool_args,
+            provider=provider,
+            request_id=request_id,
+        )
 
     def _remember_turn(
         self,

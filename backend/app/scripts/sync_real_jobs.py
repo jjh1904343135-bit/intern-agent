@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 from datetime import UTC, datetime
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -40,7 +40,7 @@ def sync_real_jobs(fetchers: list[FetchFn] | None = None, *, deactivate_missing:
     now = datetime.now(UTC).replace(tzinfo=None)
     records = _dedupe_records(records)
     seen_external_ids = {record.external_id for record in records}
-    seen_sources = {record.source for record in records} or {"ashby", "greenhouse"}
+    seen_sources = {record.source for record in records}
 
     with session_local() as db:
         repository = JobRepository(db)
@@ -68,10 +68,12 @@ def sync_real_jobs(fetchers: list[FetchFn] | None = None, *, deactivate_missing:
             synced_jobs.append(job)
 
         repository.save_many(synced_jobs)
-        # 即时搜索补抓只追加/更新当前查询结果，不能把同来源其他城市或关键词岗位误下线。
+        # Only deactivate after a successful non-empty snapshot for explicit sources.
+        # Search-driven补抓/Tavily候选/源失败时不能误下线历史岗位。
+        can_deactivate = bool(deactivate_missing and records and seen_external_ids and seen_sources)
         disabled_jobs = (
             repository.deactivate_missing_by_sources(sources=list(seen_sources), active_external_ids=seen_external_ids)
-            if deactivate_missing
+            if can_deactivate
             else 0
         )
 
@@ -116,6 +118,7 @@ def _source_priority(source: str) -> int:
         "liepin_mcp": 1,
         "public_board": 1,
         "third_party_search": 2,
+        "tavily_web_search": 2,
         "lever": 3,
         "ashby": 3,
         "greenhouse": 3,

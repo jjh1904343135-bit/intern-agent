@@ -313,7 +313,7 @@ def test_interview_answer_stream_returns_incremental_contract_and_persists_messa
         settings.llm_provider = original_provider
 
 
-def test_interview_stream_tracks_round_state_and_finishes_with_summary_status() -> None:
+def test_interview_stream_tracks_current_question_state_and_can_finish() -> None:
     original_provider = settings.llm_provider
     settings.llm_provider = "mock"
     headers, job_id, _resume_id = _prepare_user_and_job()
@@ -337,7 +337,8 @@ def test_interview_stream_tracks_round_state_and_finishes_with_summary_status() 
             "第二轮我会用具体项目说明我如何定位问题、写测试并复盘。",
             "第三轮我会总结风险、指标和下一步改进，确保结果可落地。",
         ]
-        for index, answer in enumerate(answers, start=1):
+        expected_question_id = "q-1"
+        for answer in answers:
             with client.stream(
                 "POST",
                 f"/api/v1/interview/session/{session_id}/answer/stream",
@@ -347,20 +348,18 @@ def test_interview_stream_tracks_round_state_and_finishes_with_summary_status() 
                 assert response.status_code == 200
                 body = "".join(response.iter_text())
             events = _parse_sse_events(body)
-            assert events[0]["metadata"]["round_index"] == index
-            assert events[0]["metadata"]["question_id"] == f"q-{index}"
-            assert events[-1]["metadata"]["round_index"] == index
-            assert events[-1]["metadata"]["question_id"] == f"q-{index}"
+            assert events[0]["metadata"]["question_id"] == expected_question_id
+            expected_question_id = events[-1]["metadata"]["agent"]["current_question_id"] or expected_question_id
 
+        finish_resp = client.post(f"/api/v1/interview/session/{session_id}/finish", headers=headers)
+        assert finish_resp.status_code == 200
         detail_resp = client.get(f"/api/v1/interview/session/{session_id}", headers=headers)
         detail_data = detail_resp.json()["data"]
-        assert detail_data["status"] == "summary"
-        assert detail_data["round_index"] == 3
-        assert detail_data["max_rounds"] == 3
-        assert detail_data["messages"][-1]["session_status"] == "summary"
-        assert detail_data["messages"][-1]["round_index"] == 3
-        assert detail_data["messages"][-1]["question_id"] == "q-3"
-        assert detail_data["report"]["status"] == "summary_ready"
+        assert detail_data["status"] == "user_stopped"
+        assert detail_data["max_rounds"] == 12
+        assert detail_data["messages"][-1]["session_status"] == "user_stopped"
+        assert detail_data["report"]["status"] == "user_stopped"
+        assert detail_data["report"]["summary_report"]["ended_by"] == "user"
         assert detail_data["report"]["agent_summary"]["evidence_chain"]
         assert detail_data["report"]["agent_summary"]["score_dimensions"]
 

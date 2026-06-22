@@ -2,6 +2,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from app.core.providers.base import LLMProvider
+from app.prompts import PromptRegistry
+from app.utils.llm_json import LLMJsonError, extract_json_object
+
 
 SIMPLE_ANSWER = "simple_answer"
 AGENTIC_TASK = "agentic_task"
@@ -64,3 +68,95 @@ class ChatComplexityClassifier:
         if len(text) <= 20:
             return SIMPLE_ANSWER
         return AGENTIC_TASK
+
+
+@dataclass(frozen=True)
+class ChatComplexityDecision:
+    complexity: str
+    confidence: float
+    source: str
+    reason: str = ""
+    fallback_reason: str | None = None
+
+
+class ChatComplexityService:
+    """Model-first classifier for deciding whether a chat turn needs the agent pipeline."""
+
+    def __init__(
+        self,
+        *,
+        provider: LLMProvider,
+        enabled: bool = True,
+        rule_classifier: ChatComplexityClassifier | None = None,
+        confidence_threshold: float = 0.6,
+    ) -> None:
+        self.provider = provider
+        self.enabled = enabled
+        self.rule_classifier = rule_classifier or ChatComplexityClassifier()
+        self.confidence_threshold = confidence_threshold
+
+    async def classify(self, message: str, *, history: list[dict] | None = None, request_id: str | None = None) -> ChatComplexityDecision:
+        if not self.enabled or self.provider.name.lower() == "mock":
+            return self._fallback(message, reason="disabled_or_mock")
+
+        try:
+            rendered = PromptRegistry().render(
+                "chat/complexity",
+                {
+                    "message": message,
+                    "history_text": self._history_to_text(history or []),
+                },
+            )
+            prompt = self._join_prompt(rendered.system, rendered.user)
+            payload = extract_json_object(
+                await self.provider.generate(prompt, temperature=0.0, max_tokens=300, request_id=request_id)
+            )
+        except (LLMJsonError, Exception) as exc:
+            return self._fallback(message, reason=f"llm_unavailable:{exc.__class__.__name__}")
+
+        complexity = str(payload.get("complexity") or "").strip()
+        confidence = self._float(payload.get("confidence"), default=0.0)
+        if complexity not in {SIMPLE_ANSWER, AGENTIC_TASK}:
+            return self._fallback(message, reason="invalid_complexity")
+        if confidence < self.confidence_threshold:
+            return self._fallback(message, reason="low_confidence")
+
+        return ChatComplexityDecision(
+            complexity=complexity,
+            confidence=round(confidence, 4),
+            source="llm",
+            reason=str(payload.get("reason") or ""),
+        )
+
+    def _fallback(self, message: str, *, reason: str) -> ChatComplexityDecision:
+        return ChatComplexityDecision(
+            complexity=self.rule_classifier.classify(message),
+            confidence=1.0,
+            source="rule_fallback" if reason != "disabled_or_mock" else "rule",
+            fallback_reason=reason,
+        )
+
+    @staticmethod
+    def _join_prompt(system: str, user: str) -> str:
+        if system and user:
+            return f"{system}\n\n{user}"
+        return system or user
+
+    @staticmethod
+    def _float(value: object, *, default: float) -> float:
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return default
+
+    @staticmethod
+    def _history_to_text(history: list[dict]) -> str:
+        if not history:
+            return "none"
+        lines: list[str] = []
+        for item in history[-6:]:
+            role = str(item.get("role") or "unknown")
+            content = str(item.get("content") or "").replace("\n", " ").strip()
+            if content:
+                lines.append(f"{role}: {content[:300]}")
+        return "\n".join(lines) or "none"

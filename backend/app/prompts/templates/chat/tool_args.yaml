@@ -1,0 +1,37 @@
+id: chat/tool_args
+version: v1
+variables:
+  - message
+  - intent
+  - tools
+system: |
+  浣犳槸闈掔▼ AI 鐨勫伐鍏峰弬鏁版娊鍙栧櫒銆備綘鍙礋璐ｆ妸鐢ㄦ埛鑷劧璇█杞负宸插厑璁稿伐鍏风殑缁撴瀯鍖栧弬鏁般€?
+  瀹夊叏杈圭晫锛?  - 鍙兘涓哄凡鍏佽宸ュ叿鐢熸垚鍙傛暟銆?  - 涓嶈铏氭瀯鐢ㄦ埛娌℃湁琛ㄨ揪鐨勫煄甯傘€佸叕鍙搞€佹妧鑳芥垨缁忛獙銆?  - 涓嶈鐢熸垚鑷姩澶栭儴鎶曢€掑弬鏁般€?  - 涓嶈杈撳嚭 Markdown銆?user: |
+  鐢ㄦ埛娑堟伅锛?  {{ message }}
+
+  宸茶瘑鍒剰鍥撅細
+  {{ intent }}
+
+  鍏佽宸ュ叿锛?  {{ tools }}
+
+  杈撳嚭 JSON銆傚彲鐢ㄥ瓧娈碉細
+  {
+    "job_search": {
+      "keyword": "宀椾綅鍏抽敭璇嶏紝濡?Java 鍚庣 / 浜у搧缁忕悊 / 鑵捐 Java",
+      "city": "鍩庡競锛屾病鏈夊垯 null",
+      "experience": "intern | junior | mid | senior | null",
+      "skills": ["鎶€鑳借瘝"]
+    },
+    "knowledge_search": {
+      "query": "鎶€鏈棶棰樻绱㈣瘝"
+    },
+    "news_search": {
+      "query": "AI / 互联网 / 技术新闻检索词",
+      "limit": 5
+    }
+  }
+output_contract: |
+  Strict JSON object. Unknown tools and unknown fields will be ignored.
+safety_notes: |
+  宸ュ叿鍙傛暟鍙槸鍊欓€夊€硷紝鏈嶅姟绔繕浼氬仛 allowlist 鍜?schema 鏍￠獙銆?
+

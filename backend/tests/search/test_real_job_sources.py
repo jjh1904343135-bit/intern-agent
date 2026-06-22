@@ -31,7 +31,7 @@ def _reset_jobs() -> None:
         session.commit()
 
 
-def test_sync_real_jobs_upserts_real_apply_urls_and_disables_missing_records() -> None:
+def test_sync_real_jobs_upserts_real_apply_urls_and_keeps_old_records_when_snapshot_is_empty() -> None:
     _reset_jobs()
 
     def first_fetch() -> list[JobSourceRecord]:
@@ -63,7 +63,7 @@ def test_sync_real_jobs_upserts_real_apply_urls_and_disables_missing_records() -
     assert result["synced_jobs"] == 0
     with session_local() as session:
         is_active = session.execute(text("SELECT is_active FROM jobs WHERE external_id='ashby:notion:job-1'")).scalar_one()
-    assert is_active is False
+    assert is_active is True
 
 
 def test_sync_real_jobs_accepts_real_ats_long_location_and_salary_text() -> None:
@@ -516,3 +516,45 @@ def test_ashby_and_greenhouse_payloads_are_mapped_to_common_records() -> None:
     assert greenhouse_records[0].external_id == "greenhouse:airbnb:42"
     assert greenhouse_records[0].source == "greenhouse"
     assert greenhouse_records[0].jd_text == "Analyze marketplace data."
+
+
+def test_official_company_catalog_uses_requested_domestic_career_urls() -> None:
+    records = fetch_official_company_jobs()
+    by_company = {record.company: record.apply_url for record in records}
+
+    expected = {
+        "腾讯": "https://careers.tencent.com/",
+        "字节跳动": "https://jobs.bytedance.com/",
+        "阿里巴巴": "https://talent.alibaba.com/",
+        "美团": "https://zhaopin.meituan.com/",
+        "百度": "https://talent.baidu.com/",
+        "京东": "https://zhaopin.jd.com/",
+        "华为": "https://job.huawei.com/",
+        "小米": "https://hr.xiaomi.com/",
+        "快手": "https://career.kuaishou.com/",
+        "小红书": "https://job.xiaohongshu.com/",
+    }
+    for company, url_prefix in expected.items():
+        assert company in by_company
+        assert by_company[company].startswith(url_prefix)
+
+
+def test_tavily_job_search_domains_focus_on_domestic_official_sources() -> None:
+    from app.tools.job_sources import _tavily_include_domains
+
+    domains = set(_tavily_include_domains())
+
+    assert {
+        "careers.tencent.com",
+        "jobs.bytedance.com",
+        "talent.alibaba.com",
+        "zhaopin.meituan.com",
+        "talent.baidu.com",
+        "zhaopin.jd.com",
+        "job.huawei.com",
+        "hr.xiaomi.com",
+        "career.kuaishou.com",
+        "job.xiaohongshu.com",
+    }.issubset(domains)
+    assert "jobs.51job.com" not in domains
+    assert "liepin.com" not in domains

@@ -36,6 +36,7 @@ def build_safety_boundary(*, assistant_type: str, tools: list[str] | None = None
 def build_retrieval_summary(tool_context: dict[str, Any]) -> dict[str, Any]:
     knowledge = tool_context.get("knowledge_search") or {}
     jobs = tool_context.get("job_search") or {}
+    news = tool_context.get("news_search") or {}
     return {
         "knowledge_search": {
             "used": bool(knowledge),
@@ -53,6 +54,12 @@ def build_retrieval_summary(tool_context: dict[str, Any]) -> dict[str, Any]:
             "source_kind": jobs.get("source_kind"),
             "fallback_notice": jobs.get("fallback_notice"),
         },
+        "news_search": {
+            "used": bool(news),
+            "result_count": int(news.get("total") or 0),
+            "source": news.get("source"),
+            "fallback_notice": news.get("fallback_notice"),
+        },
     }
 
 
@@ -60,11 +67,13 @@ def build_chat_evidence_summary(tool_context: dict[str, Any]) -> dict[str, Any]:
     jobs = tool_context.get("job_search") or {}
     resume = tool_context.get("resume_profile") or {}
     knowledge = tool_context.get("knowledge_search") or {}
+    news = tool_context.get("news_search") or {}
     return {
-        "tool_count": len([name for name in ("resume_profile", "job_search", "application_list", "knowledge_search") if tool_context.get(name)]),
+        "tool_count": len([name for name in ("resume_profile", "job_search", "application_list", "knowledge_search", "news_search") if tool_context.get(name)]),
         "resume_available": bool(resume.get("available")),
         "job_result_count": int(jobs.get("total") or 0),
         "knowledge_reference_count": int(knowledge.get("total") or len(knowledge.get("hits") or []) or 0),
+        "news_result_count": int(news.get("total") or 0),
         "knowledge_retrieval_sufficient": knowledge.get("retrieval_sufficient"),
         "recommendation_count": len(jobs.get("jobs") or []),
     }

@@ -16,6 +16,7 @@ ALLOWED_CHAT_TOOLS = {
     "job_search",
     "application_list",
     "knowledge_search",
+    "news_search",
 }
 
 
@@ -27,4 +28,3 @@ class ChatPlan:
     confidence: float = 1.0
     source: str = "rule"
     issues: list[str] = field(default_factory=list)
-

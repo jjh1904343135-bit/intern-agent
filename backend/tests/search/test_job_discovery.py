@@ -188,8 +188,8 @@ def test_jobs_discover_uses_external_synced_jobs_and_structured_schema() -> None
     body = response.json()
     assert body["code"] == 0
     data = body["data"]
-    assert data["source_kind"] == "external_synced"
-    assert data["fallback_notice"] is None
+    assert data["source_kind"] == "mixed_live"
+    assert "真实开放岗位" in data["fallback_notice"]
     assert "Product" in data["query_expansions"]
     assert data["total"] >= 3
 
@@ -237,8 +237,8 @@ def test_jobs_discover_marks_local_seed_results_when_no_external_source_exists()
 
     assert response.status_code == 200
     data = response.json()["data"]
-    assert data["source_kind"] == "local_seed"
-    assert "不是实时市场全集" in data["fallback_notice"]
+    assert data["source_kind"] == "local_reference"
+    assert "本地参考" in data["fallback_notice"]
 
 
 def test_taxonomy_classifies_function_specialization_and_confidence() -> None:

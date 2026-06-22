@@ -26,6 +26,10 @@ type InterviewReportPayload = {
     risk_points?: string[];
     improvement_suggestions?: string[];
   };
+  summary_report?: {
+    ended_by?: string;
+    notice?: string;
+  };
 };
 
 export default function InterviewReportPage() {
@@ -115,7 +119,11 @@ export default function InterviewReportPage() {
               <div className="flex flex-wrap items-center gap-3">
                 <StatusPill tone="success">总结</StatusPill>
                 <StatusPill>{report.mode}</StatusPill>
+                {report.summary_report?.ended_by === "user" ? <StatusPill tone="warning">用户提前结束</StatusPill> : null}
               </div>
+              {report.summary_report?.notice ? (
+                <p className="mt-4 rounded-2xl bg-amber-50 px-4 py-3 text-sm text-amber-700">{report.summary_report.notice}</p>
+              ) : null}
               <p className="mt-6 whitespace-pre-wrap text-sm leading-7 text-slate-700">{report.summary}</p>
               {report.agent_summary ? (
                 <div className="mt-5 grid gap-3 rounded-[24px] bg-slate-50 px-4 py-4 text-sm text-slate-600 sm:grid-cols-2">

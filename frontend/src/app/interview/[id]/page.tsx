@@ -42,13 +42,39 @@ type InterviewSessionPayload = {
     agent_summary?: Record<string, unknown>;
   } | null;
   agent_state?: InterviewAgentState | null;
+  question_ledger?: InterviewQuestion[];
+  coverage_state?: CoverageState;
+  evaluation_state?: Record<string, unknown>;
+  summary_report?: {
+    ended_by?: string;
+    notice?: string;
+  } | null;
 };
 
 type InterviewAgentState = {
   difficulty?: number;
   remaining_focus?: string[];
   last_followup_strategy?: string;
+  current_question?: InterviewQuestion | null;
+  main_question_count?: number;
+  probe_count?: number;
+  coverage_state?: CoverageState;
+  interview_status?: string;
+  next_action?: string;
+  continue_reason?: string;
 };
+
+type InterviewQuestion = {
+  question_id?: string;
+  type?: "main" | "probe" | string;
+  parent_question_id?: string | null;
+  prompt?: string;
+  skill_tag?: string;
+  difficulty?: number;
+  status?: string;
+};
+
+type CoverageState = Record<string, { status?: string; evidence_count?: number } | string | number | boolean | null>;
 
 type InterviewSessionSummary = {
   session_id: string;
@@ -84,7 +110,13 @@ type StreamPayload = {
     round_index?: number;
     question_id?: string;
     feedback_score?: number;
-    agent?: InterviewAgentState;
+    agent?: InterviewAgentState & {
+      current_question_id?: string;
+      main_question_count?: number;
+      probe_count?: number;
+      evaluation_source?: string;
+      ended_by?: string | null;
+    };
   };
 };
 
@@ -122,6 +154,14 @@ function lastFeedback(messages: ChatMessage[]) {
     return "";
   }
   return last.content.replace(/\s+/g, " ").slice(0, 60);
+}
+
+function isTerminalInterviewStatus(status?: string | null) {
+  return status === "summary" || status === "summary_ready" || status === "finished" || status === "user_stopped";
+}
+
+function agentStateFromSession(session: InterviewSessionPayload | null) {
+  return session?.agent_state ?? session?.report?.agent_state ?? null;
 }
 
 export default function InterviewSessionPage() {
@@ -179,7 +219,7 @@ export default function InterviewSessionPage() {
 
   async function sendAnswer(text = input) {
     const trimmed = text.trim();
-    if (!trimmed || isStreaming || sessionMeta?.status === "summary") {
+    if (!trimmed || isStreaming || isTerminalInterviewStatus(sessionMeta?.status)) {
       return;
     }
 
@@ -234,11 +274,12 @@ export default function InterviewSessionPage() {
                         ...(current.agent_state ?? current.report?.agent_state ?? {}),
                         ...(event.metadata?.agent ?? {}),
                       },
+                      coverage_state: event.metadata?.agent?.coverage_state ?? current.coverage_state,
                     }
                   : current,
               );
             }
-            void loadSessions();
+            void loadSession();
             return;
           }
 
@@ -267,7 +308,29 @@ export default function InterviewSessionPage() {
     setIsStreaming(false);
   }
 
-  const finished = sessionMeta?.status === "summary";
+  async function finishInterview() {
+    if (!sessionId || loading || isStreaming || isTerminalInterviewStatus(sessionMeta?.status)) {
+      return;
+    }
+    setError("");
+    try {
+      const response = await apiRequest<ApiEnvelope<InterviewSessionPayload>>(`/api/v1/interview/session/${sessionId}/finish`, {
+        method: "POST",
+        auth: true,
+      });
+      setSessionMeta(response.data);
+      setMessages(toChatMessages(response.data.messages));
+      await loadSessions();
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "结束面试失败");
+    }
+  }
+
+  const finished = isTerminalInterviewStatus(sessionMeta?.status);
+  const activeAgentState = agentStateFromSession(sessionMeta);
+  const mainQuestionCount = activeAgentState?.main_question_count ?? sessionMeta?.round_index ?? 0;
+  const maxMainQuestions = sessionMeta?.max_rounds ?? 12;
+  const finishLabel = sessionMeta?.status === "user_stopped" ? "已提前结束" : "查看面试报告";
 
   return (
     <PageShell className="max-w-none gap-0 px-0 py-0">
@@ -287,13 +350,24 @@ export default function InterviewSessionPage() {
             <h1 className="text-lg font-semibold tracking-tight text-slate-950">岗位模拟面试</h1>
             {sessionMeta ? (
               <p className="mt-1 text-xs text-slate-500">
-                {sessionMeta.job_title ?? "目标岗位"} · 基于 {sessionMeta.resume_file_name ?? "默认简历"} · {sessionMeta.round_index}/{sessionMeta.max_rounds}
+                {sessionMeta.job_title ?? "目标岗位"} · 基于 {sessionMeta.resume_file_name ?? "默认简历"} · 主问题 {mainQuestionCount}/{maxMainQuestions}
               </p>
             ) : null}
-            {finished ? (
-              <Link className="mt-2 inline-flex text-xs font-medium text-blue-600" href={`/interview/${sessionId}/report`}>
-                查看面试报告
-              </Link>
+            {sessionMeta ? (
+              finished ? (
+                <Link className="mt-2 inline-flex text-xs font-medium text-blue-600" href={`/interview/${sessionId}/report`}>
+                  {finishLabel}
+                </Link>
+              ) : (
+                <button
+                  className="mt-2 inline-flex rounded-full border border-slate-200 px-3 py-1 text-xs font-medium text-slate-600 transition hover:border-blue-200 hover:text-blue-600 disabled:cursor-not-allowed disabled:opacity-50"
+                  disabled={isStreaming || loading}
+                  onClick={() => void finishInterview()}
+                  type="button"
+                >
+                  结束面试并生成报告
+                </button>
+              )
             ) : null}
           </div>
 
@@ -301,7 +375,7 @@ export default function InterviewSessionPage() {
           {loading ? <div className="mx-auto mt-12 text-sm text-slate-400">正在读取会话...</div> : null}
           {sessionMeta ? (
             <InterviewRhythmBar
-              agentState={sessionMeta.agent_state ?? sessionMeta.report?.agent_state}
+              agentState={activeAgentState}
               lastFeedback={lastFeedback(messages)}
               maxRounds={sessionMeta.max_rounds}
               roundIndex={sessionMeta.round_index}
@@ -327,7 +401,7 @@ export default function InterviewSessionPage() {
               onChange={setInput}
               onStop={stopStreaming}
               onSubmit={() => void sendAnswer()}
-              placeholder={finished ? "本轮面试已完成，可以查看报告。" : "输入你的回答，面试官会边生成边反馈。"}
+              placeholder={finished ? "本轮面试已完成，可以查看报告。" : "输入你的回答，也可以随时结束面试生成报告。"}
               value={input}
             />
           </div>

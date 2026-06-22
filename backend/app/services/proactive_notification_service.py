@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import random
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -16,6 +17,7 @@ from app.repositories.application_repository import ApplicationRepository
 from app.repositories.job_repository import JobRepository
 from app.repositories.notification_repository import NotificationEventRepository, TelegramAccountRepository
 from app.repositories.resume_repository import ResumeRepository
+from app.services.news_search_service import NewsSearchService
 from app.services.telegram_client import TelegramBotClient
 
 REMINDER_WORD = "\u63d0\u9192"
@@ -37,6 +39,14 @@ class ProactiveCandidate:
 class RuleGateResult:
     allowed: bool
     reason: str
+
+
+@dataclass(frozen=True)
+class ProactivePipelineResult:
+    allowed: bool
+    reason: str
+    energy: float
+    candidates: list[ProactiveCandidate] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -83,6 +93,34 @@ class ProactiveRuleGate:
         if last_same_type_sent_at and now - last_same_type_sent_at < timedelta(hours=cooldown_hours):
             return RuleGateResult(False, "same_type_cooldown")
         return RuleGateResult(True, "allowed")
+
+
+class ProactiveTurnPipeline:
+    """Account-level low-noise gate before candidate-level LLM decisions."""
+
+    def __init__(
+        self,
+        *,
+        daily_max: int,
+        tick_prob: float,
+        min_energy: float,
+        random_value=random.random,
+    ) -> None:
+        self.daily_max = max(0, int(daily_max))
+        self.tick_prob = max(0.0, min(float(tick_prob), 1.0))
+        self.min_energy = max(0.0, min(float(min_energy), 1.0))
+        self.random_value = random_value
+
+    def run(self, *, energy: float, sent_today_count: int, candidates: list[ProactiveCandidate]) -> ProactivePipelineResult:
+        bounded_energy = max(0.0, min(float(energy), 1.0))
+        if bounded_energy < self.min_energy:
+            return ProactivePipelineResult(False, "low_energy", bounded_energy, [])
+        if sent_today_count >= self.daily_max:
+            return ProactivePipelineResult(False, "daily_limit", bounded_energy, [])
+        threshold = self.tick_prob * (0.5 + 0.5 * bounded_energy)
+        if self.tick_prob < 1.0 and self.random_value() >= threshold:
+            return ProactivePipelineResult(False, "probability_miss", bounded_energy, [])
+        return ProactivePipelineResult(True, "allowed", bounded_energy, rank_candidates(candidates))
 
 
 class ProactiveNotificationDecider:
@@ -173,6 +211,10 @@ class ProactiveNotificationService:
         daily_limit: int,
         same_type_cooldown_hours: int,
         allowed_chat_ids: set[str] | None = None,
+        tick_prob: float = 1.0,
+        min_energy: float = 0.3,
+        enable_job_discovery: bool = False,
+        enable_news_discovery: bool = False,
     ):
         self.db = db
         self.bot_client = bot_client
@@ -185,6 +227,9 @@ class ProactiveNotificationService:
         )
         self.timezone = _resolve_timezone(timezone_name)
         self.allowed_chat_ids = allowed_chat_ids or set()
+        self.pipeline = ProactiveTurnPipeline(daily_max=daily_limit, tick_prob=tick_prob, min_energy=min_energy)
+        self.enable_job_discovery = enable_job_discovery
+        self.enable_news_discovery = enable_news_discovery
 
     async def tick_once(self, *, now: datetime | None = None, limit: int = 10) -> int:
         now = now or datetime.now(self.timezone).replace(tzinfo=None)
@@ -194,7 +239,23 @@ class ProactiveNotificationService:
             if self.allowed_chat_ids and not _account_allowed(account, self.allowed_chat_ids):
                 continue
             candidates = self._build_candidates(user_id=str(account.user_id), now=now)
-            for candidate in candidates:
+            sent_today_count = event_repository.count_sent_today(user_id=str(account.user_id), channel="telegram", now=now)
+            pipeline_result = self.pipeline.run(
+                energy=estimate_energy(candidates=candidates, account=account, now=now),
+                sent_today_count=sent_today_count,
+                candidates=candidates,
+            )
+            if not pipeline_result.allowed:
+                continue
+            for candidate in pipeline_result.candidates:
+                candidate = with_candidate_evidence(
+                    candidate,
+                    {
+                        "energy": pipeline_result.energy,
+                        "gate_reason": pipeline_result.reason,
+                        "candidate_score": candidate_score(candidate),
+                    },
+                )
                 last_same_type_event = event_repository.last_sent_event(
                     user_id=str(account.user_id),
                     channel="telegram",
@@ -203,7 +264,7 @@ class ProactiveNotificationService:
                 gate_result = self.gate.evaluate(
                     candidate=candidate,
                     now=now,
-                    sent_today_count=event_repository.count_sent_today(user_id=str(account.user_id), channel="telegram", now=now),
+                    sent_today_count=sent_today_count + sent_count,
                     last_same_type_sent_at=last_same_type_event.sent_at if last_same_type_event is not None else None,
                     last_event_sent_at=event_repository.last_sent_at(
                         user_id=str(account.user_id),
@@ -259,6 +320,22 @@ class ProactiveNotificationService:
             resume_candidate = build_resume_status_candidate(resume=latest_resume)
             if resume_candidate is not None:
                 candidates.append(resume_candidate)
+        if self.enable_job_discovery:
+            job_repository = JobRepository(self.db)
+            if hasattr(job_repository, "list_active_jobs"):
+                for job in job_repository.list_active_jobs(keyword=None)[:8]:
+                    candidate = build_new_job_candidate(user_id=user_id, job=job, now=now)
+                    if candidate is not None:
+                        candidates.append(candidate)
+        if self.enable_news_discovery:
+            try:
+                news_payload = NewsSearchService().search(query="AI Agent 大模型 互联网 技术 新闻", limit=5)
+            except Exception:
+                news_payload = {"items": []}
+            for item in news_payload.get("items") or []:
+                candidate = build_news_candidate(user_id=user_id, item=item, now=now)
+                if candidate is not None:
+                    candidates.append(candidate)
         return candidates
 
 
@@ -348,6 +425,107 @@ def build_resume_status_candidate(*, resume: Any) -> ProactiveCandidate | None:
             "risks": risks,
         },
         message_hint=hint,
+    )
+
+
+def build_new_job_candidate(*, user_id: str, job: Any, now: datetime) -> ProactiveCandidate | None:
+    parsed = getattr(job, "jd_parsed", None) if isinstance(getattr(job, "jd_parsed", None), dict) else {}
+    source_reliability = str(parsed.get("source_reliability") or ("live_verified" if parsed.get("live_posting") else "local_reference"))
+    if source_reliability not in {"live_verified", "web_search_candidate"} and parsed.get("live_posting") is not True:
+        return None
+    event_time = getattr(job, "crawled_at", None) or now
+    source = str(getattr(job, "source", "") or "unknown")
+    job_id = str(getattr(job, "id", "") or getattr(job, "external_id", "") or "")
+    if not job_id:
+        return None
+    company = str(getattr(job, "company", "") or "未知公司")
+    title = str(getattr(job, "title", "") or "新岗位")
+    city = str(getattr(job, "city", "") or "未标注")
+    url = str(getattr(job, "apply_url", "") or "")
+    return ProactiveCandidate(
+        user_id=user_id,
+        event_key=f"new_job:{source}:{job_id}",
+        event_type="new_job",
+        event_time=event_time,
+        title=f"{company} {title} · {city}",
+        severity="medium",
+        evidence={
+            "job_id": job_id,
+            "company": company,
+            "job_title": title,
+            "city": city,
+            "source": source,
+            "source_url": url,
+            "source_kind": source_reliability,
+        },
+        message_hint="If this role clearly matches the user's job-search direction, send one short Chinese nudge with the role and action.",
+    )
+
+
+def build_news_candidate(*, user_id: str, item: dict[str, Any], now: datetime) -> ProactiveCandidate | None:
+    event_key = str(item.get("event_key") or "").strip()
+    title = str(item.get("title") or "").strip()
+    url = str(item.get("url") or "").strip()
+    if not event_key or not title or not url:
+        return None
+    return ProactiveCandidate(
+        user_id=user_id,
+        event_key=event_key,
+        event_type="news_discovery",
+        event_time=now,
+        title=title[:160],
+        severity="low",
+        evidence={
+            "title": title,
+            "summary": str(item.get("summary") or "")[:500],
+            "source": item.get("source"),
+            "source_url": url,
+            "source_kind": item.get("source_kind") or "web_news_candidate",
+            "published_at": item.get("published_at"),
+        },
+        message_hint="Only send if this is highly useful for AI/job-search learning. Use short Chinese, no Markdown, and one action question.",
+    )
+
+
+def rank_candidates(candidates: list[ProactiveCandidate]) -> list[ProactiveCandidate]:
+    return sorted(candidates, key=candidate_score, reverse=True)
+
+
+def candidate_score(candidate: ProactiveCandidate) -> float:
+    severity_score = {"high": 0.9, "medium": 0.65, "low": 0.35}.get(candidate.severity, 0.3)
+    type_bonus = {"application_followup": 0.2, "resume_status": 0.15, "new_job": 0.12, "news_discovery": 0.05}.get(
+        candidate.event_type,
+        0.0,
+    )
+    source_kind = str(candidate.evidence.get("source_kind") or "")
+    source_bonus = 0.15 if source_kind == "live_verified" else 0.08 if source_kind == "web_news_candidate" else 0.0
+    return round(min(1.0, severity_score + type_bonus + source_bonus), 3)
+
+
+def estimate_energy(*, candidates: list[ProactiveCandidate], account: Any, now: datetime) -> float:
+    if not candidates:
+        return 0.0
+    last_seen_at = getattr(account, "last_seen_at", None)
+    idle_bonus = 0.15
+    if isinstance(last_seen_at, datetime):
+        idle_hours = max(0.0, (now - last_seen_at).total_seconds() / 3600)
+        idle_bonus = min(0.35, idle_hours / 24)
+    best_candidate = max(candidate_score(candidate) for candidate in candidates)
+    return round(min(1.0, 0.25 + best_candidate * 0.55 + idle_bonus), 3)
+
+
+def with_candidate_evidence(candidate: ProactiveCandidate, evidence: dict[str, Any]) -> ProactiveCandidate:
+    merged = dict(candidate.evidence)
+    merged.update(evidence)
+    return ProactiveCandidate(
+        user_id=candidate.user_id,
+        event_key=candidate.event_key,
+        event_type=candidate.event_type,
+        event_time=candidate.event_time,
+        title=candidate.title,
+        severity=candidate.severity,
+        evidence=merged,
+        message_hint=candidate.message_hint,
     )
 
 

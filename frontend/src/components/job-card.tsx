@@ -15,6 +15,8 @@ export type JobCardItem = {
   duration: string | null;
   deadline: string | null;
   source: string;
+  source_reliability?: string | null;
+  source_notice?: string | null;
   apply_url: string | null;
   url?: string | null;
   jd_text: string | null;
@@ -60,6 +62,7 @@ export function JobCard({ job, authenticated, onSave }: JobCardProps) {
   const description = job.summary || job.jd_text || "暂无职位描述";
   const applyUrl = job.apply_url || job.url;
   const hasRecommendation = Boolean(job.explanation || job.matched_skills?.length || job.missing_skills?.length || typeof job.recommendation_score === "number");
+  const sourceBadge = sourceReliabilityBadge(job.source_reliability);
 
   return (
     <article className="flex h-full flex-col justify-between rounded-[28px] border border-slate-200 bg-white p-5 shadow-[0_16px_44px_rgba(15,23,42,0.06)] transition hover:-translate-y-0.5 hover:border-blue-200 hover:shadow-[0_22px_56px_rgba(37,99,235,0.1)]">
@@ -68,6 +71,7 @@ export function JobCard({ job, authenticated, onSave }: JobCardProps) {
           <div className="flex flex-wrap items-center gap-2">
             <StatusPill>{job.company}</StatusPill>
             <StatusPill tone="neutral">来源 {job.source}</StatusPill>
+            {sourceBadge ? <StatusPill tone={sourceBadge.tone}>{sourceBadge.label}</StatusPill> : null}
             {typeof job.popularity_score === "number" ? <StatusPill tone="success">热度 {job.popularity_score}</StatusPill> : null}
             {typeof job.recommendation_score === "number" ? <StatusPill tone="success">推荐 {Math.round(job.recommendation_score * 100)}</StatusPill> : null}
             {job.application_priority ? <StatusPill tone="neutral">优先级 {job.application_priority}</StatusPill> : null}
@@ -131,6 +135,9 @@ export function JobCard({ job, authenticated, onSave }: JobCardProps) {
           </div>
         ) : null}
         {job.last_seen_at ? <p className="mt-2 text-xs text-slate-400">{job.is_active === false ? "疑似失效" : "最近更新"}：{formatDate(job.last_seen_at)}</p> : null}
+        {job.source_notice ? (
+          <p className="mt-3 rounded-2xl border border-blue-100 bg-blue-50 px-4 py-3 text-xs leading-5 text-blue-800">{job.source_notice}</p>
+        ) : null}
         <p className="mt-5 text-sm leading-7 text-slate-600">{truncateText(description, 150)}</p>
       </div>
 
@@ -152,4 +159,21 @@ export function JobCard({ job, authenticated, onSave }: JobCardProps) {
       </div>
     </article>
   );
+}
+
+function sourceReliabilityBadge(reliability?: string | null): { label: string; tone: "success" | "neutral" | "warning" } | null {
+  switch (reliability) {
+    case "live_verified":
+      return { label: "真实开放", tone: "success" };
+    case "web_search_candidate":
+      return { label: "联网候选", tone: "warning" };
+    case "official_catalog":
+      return { label: "企业入口", tone: "neutral" };
+    case "market_baseline":
+      return { label: "职业样例", tone: "neutral" };
+    case "local_reference":
+      return { label: "本地参考", tone: "neutral" };
+    default:
+      return null;
+  }
 }

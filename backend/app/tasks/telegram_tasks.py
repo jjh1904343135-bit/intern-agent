@@ -72,9 +72,13 @@ def run_proactive_notifications_once(*, force: bool = False) -> int:
                 timezone_name=settings.telegram_timezone,
                 quiet_start_hour=settings.telegram_quiet_start_hour,
                 quiet_end_hour=settings.telegram_quiet_end_hour,
-                daily_limit=settings.telegram_daily_push_limit,
+                daily_limit=settings.proactive_daily_max,
                 same_type_cooldown_hours=settings.telegram_same_type_cooldown_hours,
                 allowed_chat_ids=_csv_set(settings.telegram_allowed_chat_ids),
+                tick_prob=settings.proactive_tick_prob,
+                min_energy=settings.proactive_min_energy,
+                enable_job_discovery=settings.proactive_enable_job_discovery,
+                enable_news_discovery=settings.proactive_enable_news_discovery,
             )
             return asyncio.run(service.tick_once())
 

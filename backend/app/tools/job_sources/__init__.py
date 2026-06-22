@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from html import unescape
 from typing import Any, Callable
-from urllib.parse import quote_plus, urlparse
+from urllib.parse import parse_qsl, quote_plus, urlencode, urlparse, urlsplit, urlunsplit
 
 import httpx
 
@@ -268,10 +268,10 @@ def fetch_official_company_jobs() -> list[JobSourceRecord]:
     rows = [
         ("official:bytedance:product", "产品经理实习生", "字节跳动", "北京", "220-300元/天", "https://jobs.bytedance.com/zh/position?keywords=%E4%BA%A7%E5%93%81", "互联网/科技", "产品"),
         ("official:baidu:ai-product", "AI 产品经理", "百度", "北京", "25-45k", "https://talent.baidu.com/jobs/list", "互联网/科技", "AI 产品"),
-        ("official:kuaishou:commercial-product", "商业产品经理", "快手", "北京", "25-45k", "https://zhaopin.kuaishou.cn/", "互联网/科技", "商业产品"),
+        ("official:kuaishou:commercial-product", "商业产品经理", "快手", "北京", "25-45k", "https://career.kuaishou.com/", "互联网/科技", "商业产品"),
         ("official:xiaomi:iot-product", "IoT 产品经理", "小米", "北京", "20-35k", "https://hr.xiaomi.com/", "智能硬件", "IoT 产品"),
-        ("official:huawei:cloud-product", "云产品经理", "华为", "北京", "25-45k", "https://career.huawei.com/reccampportal/portal5/index.html", "云计算", "云产品"),
-        ("official:jd:product", "产品经理管培生", "京东", "北京", "12-20k", "https://campus.jd.com/", "消费零售", "产品"),
+        ("official:huawei:cloud-product", "云产品经理", "华为", "北京", "25-45k", "https://job.huawei.com/", "云计算", "云产品"),
+        ("official:jd:product", "产品经理管培生", "京东", "北京", "12-20k", "https://zhaopin.jd.com/", "消费零售", "产品"),
         ("official:tencent:backend", "后端开发工程师", "腾讯", "深圳", "25-40k", "https://careers.tencent.com/", "互联网/科技", "后端"),
         ("official:alibaba:data", "数据分析师", "阿里巴巴", "杭州", "20-35k", "https://talent.alibaba.com/", "互联网/科技", "数据"),
         ("official:meituan:operations", "商业运营专员", "美团", "上海", "15-25k", "https://zhaopin.meituan.com/web/position", "互联网/科技", "运营"),
@@ -459,6 +459,86 @@ def fetch_third_party_search_jobs() -> list[JobSourceRecord]:
     return records
 
 
+def fetch_tavily_web_jobs(*, queries: str | None = None, limit_per_query: int | None = None, company: str | None = None) -> list[JobSourceRecord]:
+    """Fetch public web-search job candidates through Tavily and normalize them.
+
+    Tavily results are treated as candidates: useful for discovery, but the original
+    site remains the source of truth for whether a posting is still open.
+    """
+    if not settings.tavily_api_key:
+        return []
+    limit = max(1, min(int(limit_per_query or settings.tavily_max_results or 10), 20))
+    records: dict[str, JobSourceRecord] = {}
+    for query in _parse_tavily_query_plan(queries):
+        response = httpx.post(
+            "https://api.tavily.com/search",
+            headers={"Authorization": f"Bearer {settings.tavily_api_key}", "Content-Type": "application/json"},
+            json={
+                "query": query,
+                "search_depth": settings.tavily_search_depth,
+                "max_results": limit,
+                "country": settings.tavily_country,
+                "include_domains": _tavily_include_domains(),
+                "exclude_domains": ["zhipin.com", "lagou.com"],
+                "include_answer": False,
+                "include_raw_content": False,
+            },
+            timeout=20,
+        )
+        response.raise_for_status()
+        for record in parse_tavily_payload(response.json(), query=query, company_filter=company):
+            records[record.external_id] = record
+    return list(records.values())
+
+
+def parse_tavily_payload(payload: dict[str, Any], *, query: str, company_filter: str | None = None) -> list[JobSourceRecord]:
+    records: list[JobSourceRecord] = []
+    for index, item in enumerate(payload.get("results") or [], start=1):
+        if not isinstance(item, dict):
+            continue
+        url = _normalize_job_url(_safe_text(item.get("url")))
+        title_text = _safe_text(item.get("title"))
+        content = _clean_text(item.get("content") or item.get("snippet") or title_text)
+        if not url or not title_text:
+            continue
+        inferred_company = _company_from_url(url)
+        if company_filter and not _company_filter_matches(company_filter, inferred_company=inferred_company, title_text=title_text, content=content, url=url):
+            continue
+        title = _title_from_search_result(title_text=title_text, company=inferred_company, content=content)
+        if not title:
+            continue
+        external_id = f"tavily:{_slug(url)}"
+        records.append(
+            JobSourceRecord(
+                external_id=external_id,
+                source="tavily_web_search",
+                title=title[:160],
+                company=inferred_company,
+                city=_city_from_text(" ".join([title_text, content])) or None,
+                salary_range=_salary_from_text(content),
+                duration=None,
+                jd_text=content or f"{inferred_company} {title}，来自 Tavily 联网搜索候选结果。",
+                apply_url=url,
+                deadline=None,
+                posted_at=None,
+                metadata={
+                    "source_type": "web_search",
+                    "source_adapter": "tavily_web_search",
+                    "provider": "tavily",
+                    "source_reliability": "web_search_candidate",
+                    "live_posting": "unknown",
+                    "market_region": "CN",
+                    "search_query": query,
+                    "company_filter": company_filter,
+                    "raw_score": item.get("score"),
+                    "raw_index": index,
+                    "public_access": True,
+                },
+            )
+        )
+    return records
+
+
 def fetch_liepin_mcp_jobs(
     *,
     client: Any | None = None,
@@ -581,6 +661,13 @@ def default_adapters() -> list[JobSourceAdapter]:
                 fetch=fetch_third_party_search_jobs,
                 enabled=bool(settings.serpapi_api_key or settings.apify_token),
                 disabled_reason="SERPAPI_API_KEY or APIFY_TOKEN is not configured.",
+            ),
+            JobSourceAdapter(
+                name="tavily_web_search",
+                source_type="web_search",
+                fetch=fetch_tavily_web_jobs,
+                enabled=bool(settings.enable_tavily_job_search and settings.tavily_api_key),
+                disabled_reason=None if settings.tavily_api_key else "TAVILY_API_KEY is not configured.",
             ),
             JobSourceAdapter(
                 name="liepin_mcp",
@@ -919,6 +1006,103 @@ def _company_from_url(url: str) -> str:
         if key in host:
             return value
     return host.replace("www.", "") or "第三方搜索结果"
+
+
+def _company_filter_matches(expected: str, *, inferred_company: str, title_text: str, content: str, url: str) -> bool:
+    aliases = _company_aliases(expected)
+    searchable = " ".join([inferred_company, title_text, content, url]).lower()
+    return any(alias.lower() in searchable for alias in aliases)
+
+
+def _company_aliases(company: str) -> tuple[str, ...]:
+    normalized = (company or "").strip()
+    alias_map = {
+        "腾讯": ("腾讯", "tencent", "qq.com"),
+        "字节跳动": ("字节跳动", "字节", "bytedance"),
+        "阿里巴巴": ("阿里巴巴", "阿里", "alibaba"),
+        "百度": ("百度", "baidu"),
+        "美团": ("美团", "meituan"),
+        "京东": ("京东", "jd.com", "jd"),
+        "华为": ("华为", "huawei"),
+        "网易": ("网易", "netease"),
+        "小米": ("小米", "xiaomi"),
+    }
+    return alias_map.get(normalized, (normalized,))
+
+
+def _parse_tavily_query_plan(queries: str | None) -> list[str]:
+    value = (queries or "").strip() or "互联网 Java 后端 招聘"
+    result: list[str] = []
+    for raw in re.split(r"[;\n]+", value):
+        query = raw.strip()
+        if not query:
+            continue
+        result.append(query)
+    return result or ["互联网 Java 后端 招聘"]
+
+
+def _tavily_include_domains() -> list[str]:
+    # 只纳入公开可访问、适合求职检索的站点；不包含需要绕过登录/验证码的平台。
+    return [
+        "careers.tencent.com",
+        "join.qq.com",
+        "jobs.bytedance.com",
+        "talent.alibaba.com",
+        "campus.alibaba.com",
+        "talent.baidu.com",
+        "zhaopin.meituan.com",
+        "zhaopin.jd.com",
+        "job.huawei.com",
+        "career.huawei.com",
+        "hr.xiaomi.com",
+        "career.kuaishou.com",
+        "job.xiaohongshu.com",
+    ]
+
+
+def _normalize_job_url(url: str) -> str:
+    if not url:
+        return ""
+    parsed = urlsplit(url.strip())
+    identity_keys = {"id", "jobid", "postid", "positionid", "recruitpostid", "code"}
+    query_pairs = [(key, value) for key, value in parse_qsl(parsed.query, keep_blank_values=False) if key.lower() in identity_keys]
+    return urlunsplit((parsed.scheme or "https", parsed.netloc.lower(), parsed.path.rstrip("/"), urlencode(sorted(query_pairs)), ""))
+
+
+def _title_from_search_result(*, title_text: str, company: str, content: str) -> str:
+    title = _clean_text(title_text)
+    for marker in [company, "招聘", "职位", "岗位", "社招", "校招", "实习", "Tencent Careers", "腾讯招聘"]:
+        if marker:
+            title = title.replace(marker, " ")
+    parts = [part.strip() for part in re.split(r"[-_|｜·]", title) if part.strip()]
+    title = parts[0] if parts else title.strip()
+    if len(title) <= 4:
+        content_title = re.search(r"([\u4e00-\u9fffA-Za-z0-9 +#./-]{2,40}(?:工程师|开发|经理|实习生|分析师|运营|算法|测试))", content)
+        if content_title:
+            title = content_title.group(1).strip()
+    return re.sub(r"\s+", " ", title).strip()
+
+
+def _city_from_text(text: str) -> str | None:
+    cities = ["北京", "上海", "深圳", "广州", "杭州", "成都", "南京", "武汉", "西安", "苏州", "重庆", "天津", "厦门", "长沙"]
+    for city in cities:
+        if city in text:
+            return city
+    return None
+
+
+def _salary_from_text(text: str) -> str | None:
+    patterns = [
+        r"\d{1,3}\s*[-~]\s*\d{1,3}\s*[kK]",
+        r"\d{1,3}\s*[kK]\s*[-~]\s*\d{1,3}\s*[kK]",
+        r"\d{1,3}\s*万\s*[-~]\s*\d{1,3}\s*万",
+        r"薪资面议",
+    ]
+    for pattern in patterns:
+        match = re.search(pattern, text)
+        if match:
+            return re.sub(r"\s+", "", match.group(0))
+    return None
 
 
 def _normalize_location(value: Any) -> str | None:

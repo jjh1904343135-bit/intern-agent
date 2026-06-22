@@ -1,3 +1,5 @@
+from datetime import date, datetime
+
 from sqlalchemy import Boolean, Date, DateTime, String, Text, func
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -20,6 +22,6 @@ class Job(Base):
     jd_parsed: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     embedding_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
     apply_url: Mapped[str | None] = mapped_column(Text, nullable=True)
-    deadline: Mapped[str | None] = mapped_column(Date, nullable=True)
+    deadline: Mapped[date | None] = mapped_column(Date, nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
-    crawled_at: Mapped[str] = mapped_column(DateTime(timezone=False), nullable=False, server_default=func.now())
+    crawled_at: Mapped[datetime] = mapped_column(DateTime(timezone=False), nullable=False, server_default=func.now())

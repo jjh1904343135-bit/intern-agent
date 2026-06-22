@@ -1,9 +1,4 @@
-"""岗位业务编排层。
-
-这里负责把岗位搜索、外部同步、推荐评分和解释结果组织成业务接口。
-岗位来源 adapter、标题分类和技能抽取在工具层；数据库读写在 repository；
-这个 service 只做求职业务流程的组合与兜底。
-"""
+﻿"""Job business orchestration for search, sync, recommendation, and explanations."""
 
 from __future__ import annotations
 
@@ -29,7 +24,7 @@ from app.tools.job_discovery import (
     job_type_label,
     recommend_jobs,
 )
-from app.tools.job_sources import default_source_statuses, fetch_liepin_mcp_jobs, fetch_tencent_jobs
+from app.tools.job_sources import default_source_statuses, fetch_liepin_mcp_jobs, fetch_tavily_web_jobs, fetch_tencent_jobs
 from app.tools.retrievers.qdrant_retriever import search_similar_jobs
 
 
@@ -47,7 +42,7 @@ class JobSearchIntent:
 
 
 class JobService:
-    """提供岗位发现、推荐解释和外部岗位同步的业务服务。"""
+    """Provide job search, recommendation, explanation, and external sync services."""
 
     def __init__(self, job_repository: JobRepository, resume_repository: ResumeRepository):
         self.job_repository = job_repository
@@ -94,13 +89,27 @@ class JobService:
                 deduped_entries = self._dedupe_jobs(jobs)
                 deduped_entries.sort(key=lambda entry: self._entry_sort_key(entry, keyword=keyword))
 
+        refresh_status = self._refresh_tavily_web_if_sparse(
+            keyword=keyword,
+            city=city,
+            current_entries=deduped_entries,
+            limit=limit,
+        )
+        if refresh_status is not None:
+            source_status["tavily_web_search"] = refresh_status
+            if refresh_status.get("status") == "ok" and int(refresh_status.get("records") or 0) > 0:
+                jobs = self._load_ranked_jobs(keyword=keyword, city=city)
+                deduped_entries = self._dedupe_jobs(jobs)
+                deduped_entries.sort(key=lambda entry: self._entry_sort_key(entry, keyword=keyword))
+
         jobs = [entry["job"] for entry in deduped_entries]
         if not jobs:
-            return {"total": 0, "page": 1, "jobs": [], "source_status": source_status}
+            return {**self._source_summary([]), "total": 0, "page": 1, "jobs": [], "source_status": source_status}
 
         if user_id is None:
             visible_entries = deduped_entries[:limit]
             return {
+                **self._source_summary([entry["job"] for entry in visible_entries]),
                 "total": len(visible_entries),
                 "page": 1,
                 "jobs": [self._serialize_job(entry["job"], duplicate_context=entry) for entry in visible_entries],
@@ -113,6 +122,7 @@ class JobService:
                 raise JobServiceError(status_code=400, code=3002, message="Default parsed resume is required")
             visible_entries = deduped_entries[:limit]
             return {
+                **self._source_summary([entry["job"] for entry in visible_entries]),
                 "total": len(visible_entries),
                 "page": 1,
                 "jobs": [self._serialize_job(entry["job"], duplicate_context=entry) for entry in visible_entries],
@@ -145,7 +155,13 @@ class JobService:
             )
         )
         visible_jobs = serialized_jobs[:limit]
-        return {"total": len(visible_jobs), "page": 1, "jobs": visible_jobs, "source_status": source_status}
+        return {
+            **self._source_summary_from_payloads(visible_jobs),
+            "total": len(visible_jobs),
+            "page": 1,
+            "jobs": visible_jobs,
+            "source_status": source_status,
+        }
 
     def get_job_detail(self, *, job_id: str) -> dict:
         job = self.job_repository.get_by_id(job_id=job_id)
@@ -211,7 +227,8 @@ class JobService:
                     continue
                 seen.add(job_id)
                 jobs.append(job)
-        return self._filter_city(jobs, city=city)
+        jobs = self._filter_city(jobs, city=city)
+        return self._filter_company_intent(jobs, keyword=keyword)
 
     def _refresh_liepin_mcp_if_sparse(self, *, keyword: str | None, city: str | None, current_entries: list[dict], limit: int) -> dict | None:
         keyword_text = (keyword or "").strip()
@@ -254,6 +271,35 @@ class JobService:
         except Exception as exc:
             return {"status": "failed", "reason": str(exc), "records": 0}
 
+    def _refresh_tavily_web_if_sparse(self, *, keyword: str | None, city: str | None, current_entries: list[dict], limit: int) -> dict | None:
+        keyword_text = (keyword or "").strip()
+        if not keyword_text or not settings.enable_tavily_job_search or not settings.tavily_api_key:
+            return None
+        current_count = len(current_entries)
+        # Tavily is a web-search fallback. If local/authorized sources already have hits,
+        # do not mix extra web candidates into deterministic search results.
+        if current_count > 0:
+            return None
+
+        intent = _parse_search_intent(keyword_text)
+        query_keyword = intent.role_keyword or keyword_text
+        query = f"{query_keyword}@{city.strip()}" if city and city.strip() else query_keyword
+        if intent.company:
+            query = f"{intent.company} {query}"
+        try:
+            records = fetch_tavily_web_jobs(
+                queries=query,
+                limit_per_query=min(max(limit, 10), settings.tavily_max_results or 10),
+                company=intent.company,
+            )
+            if records:
+                sync_real_jobs(fetchers=[lambda: records], deactivate_missing=False)
+            return {"status": "ok", "reason": None, "records": len(records)}
+        except (TimeoutError, ValueError, RuntimeError) as exc:
+            return {"status": "failed", "reason": str(exc), "records": 0}
+        except Exception as exc:
+            return {"status": "failed", "reason": f"{type(exc).__name__}: {exc}", "records": 0}
+
     def _refresh_tencent_official_if_company_query(self, *, keyword: str | None, city: str | None, current_entries: list[dict], limit: int) -> dict | None:
         """Refresh Tencent public careers for Tencent + role searches."""
         intent = _parse_search_intent(keyword)
@@ -274,7 +320,7 @@ class JobService:
             return {"status": "failed", "reason": str(exc), "records": 0}
 
     def _score_jobs(self, *, jobs: list, resume_text: str) -> list[dict]:
-        # 先给每个岗位一个可预测的兜底分，随后再用 Qdrant 相似度覆盖更真实的排序结果。
+        # 先给每个岗位一个可预测的兜底分，再用 Qdrant 相似度覆盖更真实的排序结果。
         scored = self._fallback_scores(jobs=jobs, resume_text=resume_text)
         job_map = {str(job.id): job for job in jobs}
 
@@ -327,6 +373,13 @@ class JobService:
             return jobs
         needle = JobService._normalize_dedupe_text(city_text)
         return [job for job in jobs if needle and needle in JobService._normalize_dedupe_text(job.city or "")]
+
+    @staticmethod
+    def _filter_company_intent(jobs: list, *, keyword: str | None) -> list:
+        intent = _parse_search_intent(keyword)
+        if not intent.company:
+            return jobs
+        return [job for job in jobs if _company_matches(intent.company, job.company or "")]
 
     @staticmethod
     def _prefer_china_market(jobs: list) -> list:
@@ -469,6 +522,7 @@ class JobService:
             "liepin_mcp": 1,
             "public_board": 1,
             "third_party_search": 2,
+            "tavily_web_search": 2,
             "seed": 3,
             "manual": 3,
             "ashby": 4,
@@ -492,7 +546,7 @@ class JobService:
         if job is None:
             return False
         parsed = job.jd_parsed if isinstance(job.jd_parsed, dict) else {}
-        return parsed.get("live_posting") is True
+        return parsed.get("live_posting") is True or JobService._source_reliability(job) == "live_verified"
 
     @staticmethod
     def _normalize_dedupe_text(value: str) -> str:
@@ -511,6 +565,7 @@ class JobService:
             else parsed.get("merged_sources", [job.source])
         )
         duplicate_count = duplicate_context.get("duplicate_count") if duplicate_context else parsed.get("duplicate_count", len(merged_sources))
+        source_reliability = JobService._source_reliability(job)
         payload = {
             "id": str(job.id),
             "job_id": str(job.id),
@@ -527,6 +582,8 @@ class JobService:
             "deadline": job.deadline.isoformat() if job.deadline else None,
             "posted_at": parsed.get("posted_at"),
             "source": job.source,
+            "source_reliability": source_reliability,
+            "source_notice": JobService._source_notice(source_reliability),
             "apply_url": job.apply_url or "",
             "jd_text": job.jd_text,
             "summary": job.jd_text[:320] if job.jd_text else None,
@@ -556,6 +613,68 @@ class JobService:
             payload["match_score"] = match_score
         return payload
 
+    @classmethod
+    def _source_summary(cls, jobs: list) -> dict:
+        payloads = [{"source_reliability": cls._source_reliability(job)} for job in jobs]
+        return cls._source_summary_from_payloads(payloads)
+
+    @staticmethod
+    def _source_summary_from_payloads(jobs: list[dict]) -> dict:
+        reliabilities = {str(job.get("source_reliability") or "") for job in jobs if job.get("source_reliability")}
+        if not reliabilities:
+            source_kind = "empty"
+        elif len(reliabilities) == 1:
+            source_kind = next(iter(reliabilities))
+        elif "live_verified" in reliabilities:
+            source_kind = "mixed_live"
+        elif "web_search_candidate" in reliabilities:
+            source_kind = "mixed_web"
+        else:
+            source_kind = "mixed_reference"
+        return {"source_kind": source_kind, "fallback_notice": JobService._fallback_notice(source_kind=source_kind, total=len(jobs))}
+
+    @staticmethod
+    def _source_reliability(job) -> str:
+        parsed = job.jd_parsed if isinstance(job.jd_parsed, dict) else {}
+        explicit = parsed.get("source_reliability")
+        if isinstance(explicit, str) and explicit:
+            return explicit
+        if job.source == "market_baseline":
+            return "market_baseline"
+        if job.source in {"tavily_web_search", "third_party_search"}:
+            return "web_search_candidate"
+        if parsed.get("live_posting") is True or job.source in {"ashby", "greenhouse", "lever", "liepin_mcp"}:
+            return "live_verified"
+        if job.source == "official_company":
+            return "official_catalog"
+        return "local_reference"
+
+    @staticmethod
+    def _source_notice(source_reliability: str) -> str | None:
+        notices = {
+            "web_search_candidate": "联网搜索候选，请以原站为准。",
+            "official_catalog": "企业招聘入口或目录，不保证具体岗位开放。",
+            "market_baseline": "职业样例，不是实时开放岗位。",
+            "local_reference": "本地参考数据，不代表实时招聘。",
+        }
+        return notices.get(source_reliability)
+
+    @staticmethod
+    def _fallback_notice(*, source_kind: str, total: int) -> str | None:
+        if source_kind == "live_verified":
+            return None
+        if total == 0:
+            return "未命中真实岗位数据源。当前不会用模型编造岗位，请换关键词或启用联网搜索。"
+        notices = {
+            "web_search_candidate": "当前结果来自联网搜索候选，请打开原站确认岗位仍开放。",
+            "official_catalog": "当前结果主要是企业招聘入口或岗位目录，不一定是具体开放岗位。",
+            "market_baseline": "当前结果来自职业样例库，不是实时开放岗位。",
+            "local_reference": "当前结果来自本地参考数据，不代表实时招聘。",
+            "mixed_live": "结果混合了真实开放岗位和参考/候选数据，请以每张岗位卡片标识为准。",
+            "mixed_web": "结果混合了联网候选和参考数据，请打开原站确认岗位仍开放。",
+            "mixed_reference": "当前结果包含非实时数据，请以原站状态为准。",
+        }
+        return notices.get(source_kind, "当前结果包含非实时数据，请以原站状态为准。")
 
 _KNOWN_COMPANY_ALIASES: tuple[tuple[str, str], ...] = (
     ("腾讯", "腾讯"),
@@ -588,7 +707,7 @@ _KNOWN_COMPANY_ALIASES: tuple[tuple[str, str], ...] = (
 )
 
 _BIG_TECH_MARKERS = ("大厂", "互联网大厂", "头部互联网", "互联网")
-_BIG_TECH_REFRESH_COMPANIES = ("腾讯", "阿里巴巴", "字节跳动", "百度", "美团")
+_BIG_TECH_REFRESH_COMPANIES = ("腾讯", "阿里巴巴", "字节跳动", "百度", "美团", "京东", "快手", "小红书")
 _COMPANY_QUERY_NAMES: dict[str, tuple[str, ...]] = {
     "腾讯": ("腾讯", "Tencent"),
     "阿里巴巴": ("阿里巴巴", "阿里", "阿里云", "Alibaba"),
@@ -701,7 +820,8 @@ def _company_matches(expected: str, actual: str) -> bool:
         return False
     expected_names = _company_query_names(expected) or (expected,)
     actual_normalized = JobService._normalize_dedupe_text(actual)
-    return any(JobService._normalize_dedupe_text(name) in actual_normalized for name in expected_names)
+    normalized_names = [JobService._normalize_dedupe_text(name) for name in expected_names]
+    return any(name and name in actual_normalized for name in normalized_names)
 
 
 def _is_big_tech_query(text: str | None) -> bool:

@@ -94,6 +94,20 @@ def get_interview_session(
         return JSONResponse(status_code=exc.status_code, content={"code": exc.code, "message": exc.message})
 
 
+@router.post("/session/{session_id}/finish")
+def finish_interview_session(
+    session_id: str,
+    db: Session = Depends(get_db),
+    user_id: str = Depends(get_current_user_id),
+):
+    service = InterviewService(InterviewSessionRepository(db), JobRepository(db), ResumeRepository(db))
+    try:
+        data = service.finish_session(user_id=user_id, session_id=session_id)
+        return {"code": 0, "data": data}
+    except InterviewServiceError as exc:
+        return JSONResponse(status_code=exc.status_code, content={"code": exc.code, "message": exc.message})
+
+
 @router.get("/sessions")
 def list_interview_sessions(
     db: Session = Depends(get_db),

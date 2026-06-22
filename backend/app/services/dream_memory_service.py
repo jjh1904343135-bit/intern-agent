@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import subprocess
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -396,6 +397,13 @@ class DreamMemoryService:
 
     @staticmethod
     def _git(workspace: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+        if shutil.which("git") is None:
+            return subprocess.CompletedProcess(
+                args=["git", *args],
+                returncode=0,
+                stdout="",
+                stderr="git executable is not available; dream memory git audit is disabled in this runtime",
+            )
         result = subprocess.run(
             ["git", *args],
             cwd=str(workspace),
