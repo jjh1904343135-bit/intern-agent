@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from tool_support import bootstrap_project_paths, emit, fail, ok, resolve_user_id
+from tool_support import bootstrap_project_paths, emit, fail, ok, resolve_user_id, run_chat_runtime_tool
 
 TOOL = "application-list-tool"
 
@@ -28,33 +28,23 @@ def main() -> int:
     try:
         bootstrap_project_paths()
         from app.core.database import session_local
-        from app.repositories.application_repository import ApplicationRepository
-        from app.repositories.job_repository import JobRepository
-        from app.repositories.resume_repository import ResumeRepository
-        from app.services.application_service import ApplicationService
 
         db = session_local()
         try:
             user_id = resolve_user_id(db, user_id=args.user_id, email=args.email)
             if not user_id:
-                emit(ok(TOOL, {"total": 0, "statuses": {}, "items": [], "reason": "user_not_found"}, input_payload=input_payload))
+                emit(ok(TOOL, {"total": 0, "statuses": {}, "reason": "user_not_found"}, input_payload=input_payload))
                 return 0
-            service = ApplicationService(ApplicationRepository(db), JobRepository(db), ResumeRepository(db))
-            payload = service.list_applications(user_id=user_id)
-            statuses: dict[str, int] = {}
-            items = []
-            for item in list(payload.get("items") or [])[: max(1, args.limit)]:
-                status = item.get("status", "unknown")
-                statuses[status] = statuses.get(status, 0) + 1
-                items.append(
-                    {
-                        "application_id": item.get("application_id"),
-                        "status": status,
-                        "job": item.get("job") or {},
-                        "tracking_notes": item.get("tracking_notes") or {},
-                    }
-                )
-            emit(ok(TOOL, {"total": payload.get("total", len(items)), "statuses": statuses, "items": items}, input_payload=input_payload))
+            payload = run_chat_runtime_tool(
+                db=db,
+                tool_name="application_list",
+                user_id=user_id,
+                message="list applications",
+                intent="application_tracking",
+                tool_args={"application_list": {"limit": args.limit}},
+            )
+            payload = dict(payload)
+            emit(ok(TOOL, payload, input_payload=input_payload))
             return 0
         finally:
             db.close()

@@ -1,6 +1,9 @@
 ---
 name: runtime-ops-tool
 description: Use when starting, stopping, rebuilding, or diagnosing the InternAgent Docker Compose runtime, API health, nginx routing, frontend container, or local service recovery.
+runtime_tool: runtime_ops_inspection
+runtime_kind: diagnostic
+agent_scopes: diagnostic
 ---
 
 # Runtime Ops Tool

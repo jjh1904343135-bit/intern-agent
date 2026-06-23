@@ -5,8 +5,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from tool_support import bootstrap_project_paths, emit, fail, ok
-
+from tool_support import bootstrap_project_paths, emit, fail, ok, run_chat_runtime_tool
 TOOL = "knowledge-search-tool"
 
 
@@ -30,41 +29,19 @@ def main() -> int:
             raise ValueError("--query is required")
         bootstrap_project_paths()
         from app.core.database import session_local
-        from app.services.knowledge_rag_service import KnowledgeRagService
 
         db = session_local()
         try:
-            payload = KnowledgeRagService(db).search(args.query, limit=args.limit, min_score=args.min_score)
-            hits = []
-            for hit in list(payload.get("hits") or [])[: args.limit]:
-                metadata = hit.get("metadata") or {}
-                hits.append(
-                    {
-                        "question": hit.get("question"),
-                        "section_path": hit.get("section_path") or [],
-                        "source_file": hit.get("source_file"),
-                        "source_url": metadata.get("source_url"),
-                        "repo_path": metadata.get("repo_path"),
-                        "chunk_index": metadata.get("chunk_index"),
-                        "score": metadata.get("rerank_score", hit.get("score")),
-                    }
-                )
-            emit(
-                ok(
-                    TOOL,
-                    {
-                        "available": payload.get("available"),
-                        "total": payload.get("total"),
-                        "source": payload.get("source"),
-                        "fallback_notice": payload.get("fallback_notice"),
-                        "retrieval_strategy": payload.get("retrieval_strategy"),
-                        "retrieval_sufficient": payload.get("retrieval_sufficient"),
-                        "sufficiency": payload.get("sufficiency") or {},
-                        "hits": hits,
-                    },
-                    input_payload=input_payload,
-                )
+            payload = run_chat_runtime_tool(
+                db=db,
+                tool_name="knowledge_search",
+                user_id=None,
+                message=args.query,
+                intent="career_coaching",
+                tool_args={"knowledge_search": {"query": args.query, "limit": args.limit, "min_score": args.min_score}},
             )
+            payload = dict(payload)
+            emit(ok(TOOL, payload, input_payload=input_payload))
             return 0
         finally:
             db.close()

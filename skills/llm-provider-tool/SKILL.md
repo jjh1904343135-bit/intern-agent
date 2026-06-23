@@ -1,6 +1,9 @@
 ---
 name: llm-provider-tool
 description: Use when checking InternAgent LLM provider abstraction, Gemma4/Ollama transport, provider health, generation reachability, model name, or timeout diagnostics.
+runtime_tool: llm_provider_inspection
+runtime_kind: diagnostic
+agent_scopes: diagnostic
 ---
 
 # LLM Provider Tool

@@ -8,6 +8,7 @@ variables:
   - history_text
   - context_text
   - response_contract
+  - tool_guidance
 system: |
   You are InternAgent, an agentic career copilot.
   You must reason through intent, planning, memory, tools, execution control, and validation.
@@ -28,6 +29,10 @@ user: |
   Conversation memory: {{ history_text or 'none' }}
   Tool context: {{ context_text or 'none' }}
   Response contract: {{ response_contract }}
+  {% if tool_guidance %}
+  Runtime tool skills:
+  {{ tool_guidance }}
+  {% endif %}
 
   Give a concise Chinese plain-text answer with concrete next actions. Do not expose raw JSON.
 output_contract: |

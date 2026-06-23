@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.agents.skills_registry import RUNTIME_TOOL_DEFINITIONS, ToolRegistry, ToolRunContext
 from app.core.providers.base import LLMProvider
 from app.prompts import PromptRegistry
 from app.repositories.application_repository import ApplicationRepository
@@ -50,25 +51,31 @@ class ChatToolArgumentExtractor:
 
 
 class ChatToolExecutor:
-    """Adapter that exposes business services as chat-agent tool results."""
+    """Adapter that registers chat business services into the runtime tool registry."""
 
     def __init__(self, *, db) -> None:
         self.db = db
+        self.registry = ToolRegistry(RUNTIME_TOOL_DEFINITIONS)
+        for definition in RUNTIME_TOOL_DEFINITIONS:
+            if not definition.enabled:
+                continue
+            handler_name = "_knowledge_search_tool_async" if definition.name == "knowledge_search" else f"_{definition.handler_name}_tool"
+            handler = getattr(self, handler_name, None)
+            if handler is not None:
+                self.registry.register(definition.name, handler)
+        self.sync_registry = ToolRegistry(RUNTIME_TOOL_DEFINITIONS)
+        for definition in RUNTIME_TOOL_DEFINITIONS:
+            if not definition.enabled:
+                continue
+            handler = getattr(self, f"_{definition.handler_name}_tool", None)
+            if handler is not None:
+                self.sync_registry.register(definition.name, handler)
 
     def run(self, *, user_id: str, intent: str, message: str, tools: list[str], tool_args: dict[str, Any] | None = None) -> dict[str, Any]:
-        result: dict[str, Any] = {}
-        if "resume_profile" in tools:
-            result["resume_profile"] = self.resume_profile(user_id=user_id)
-        if "job_search" in tools:
-            result["job_search"] = self.job_search(user_id=user_id, message=message, args=(tool_args or {}).get("job_search") or {})
-        if "application_list" in tools:
-            result["application_list"] = self.application_list(user_id=user_id)
-        if "knowledge_search" in tools:
-            query = str(((tool_args or {}).get("knowledge_search") or {}).get("query") or message)
-            result["knowledge_search"] = self.knowledge_search(message=query)
-        if "news_search" in tools:
-            result["news_search"] = self.news_search(message=message, args=(tool_args or {}).get("news_search") or {})
-        return result
+        return self.sync_registry.run_many_sync(
+            context=ToolRunContext(user_id=user_id, intent=intent, message=message, tool_args=tool_args or {}),
+            tools=tools,
+        )
 
     async def run_async(
         self,
@@ -81,40 +88,81 @@ class ChatToolExecutor:
         provider: LLMProvider | None = None,
         request_id: str | None = None,
     ) -> dict[str, Any]:
-        result: dict[str, Any] = {}
-        if "resume_profile" in tools:
-            result["resume_profile"] = self.resume_profile(user_id=user_id)
-        if "job_search" in tools:
-            result["job_search"] = self.job_search(user_id=user_id, message=message, args=(tool_args or {}).get("job_search") or {})
-            if provider is not None:
-                result["job_search"] = await self._enrich_job_explanations(
-                    payload=result["job_search"],
-                    resume_profile=result.get("resume_profile") or self.resume_profile(user_id=user_id),
-                    provider=provider,
-                    request_id=request_id,
-                )
-        if "application_list" in tools:
-            result["application_list"] = self.application_list(user_id=user_id)
-        if "knowledge_search" in tools:
-            query = str(((tool_args or {}).get("knowledge_search") or {}).get("query") or message)
-            result["knowledge_search"] = await self.knowledge_search_async(message=query, provider=provider, request_id=request_id)
-        if "news_search" in tools:
-            result["news_search"] = self.news_search(message=message, args=(tool_args or {}).get("news_search") or {})
+        context = ToolRunContext(
+            user_id=user_id,
+            intent=intent,
+            message=message,
+            tool_args=tool_args or {},
+            provider=provider,
+            request_id=request_id,
+        )
+        result = await self.registry.run_many(context=context, tools=tools)
+        if "job_search" in result and provider is not None:
+            result["job_search"] = await self._enrich_job_explanations(
+                payload=result["job_search"],
+                resume_profile=result.get("resume_profile") or self.resume_profile(user_id=user_id),
+                provider=provider,
+                request_id=request_id,
+            )
         return result
 
-    def knowledge_search(self, *, message: str) -> dict[str, Any]:
-        return KnowledgeRagService(self.db).search(message, limit=5, min_score=0.2)
+    def _resume_profile_tool(self, context: ToolRunContext) -> dict[str, Any]:
+        args = context.tool_args.get("resume_profile") or {}
+        return self.resume_profile(user_id=context.user_id, latest=bool(args.get("latest")))
 
-    async def knowledge_search_async(self, *, message: str, provider: LLMProvider | None = None, request_id: str | None = None) -> dict[str, Any]:
+    def _job_search_tool(self, context: ToolRunContext) -> dict[str, Any]:
+        return self.job_search(user_id=context.user_id, message=context.message, args=context.tool_args.get("job_search") or {})
+
+    def _application_list_tool(self, context: ToolRunContext) -> dict[str, Any]:
+        args = context.tool_args.get("application_list") or {}
+        return self.application_list(user_id=context.user_id, limit=normalize_limit(args.get("limit"), default=10, maximum=30))
+
+    def _knowledge_search_tool(self, context: ToolRunContext) -> dict[str, Any]:
+        args = context.tool_args.get("knowledge_search") or {}
+        query = str(args.get("query") or context.message)
+        return self.knowledge_search(
+            message=query,
+            limit=normalize_limit(args.get("limit"), default=5, maximum=10),
+            min_score=normalize_min_score(args.get("min_score"), default=0.2),
+        )
+
+    async def _knowledge_search_tool_async(self, context: ToolRunContext) -> dict[str, Any]:
+        args = context.tool_args.get("knowledge_search") or {}
+        query = str(args.get("query") or context.message)
+        return await self.knowledge_search_async(
+            message=query,
+            provider=context.provider,
+            request_id=context.request_id,
+            limit=normalize_limit(args.get("limit"), default=5, maximum=10),
+            min_score=normalize_min_score(args.get("min_score"), default=0.2),
+        )
+
+    def _news_search_tool(self, context: ToolRunContext) -> dict[str, Any]:
+        return self.news_search(message=context.message, args=context.tool_args.get("news_search") or {})
+
+    def _assistant_memory_tool(self, context: ToolRunContext) -> dict[str, Any]:
+        return {"available": True, "source": "chat_service_context", "automatic_context": True, "intent": context.intent}
+
+    def knowledge_search(self, *, message: str, limit: int = 5, min_score: float = 0.2) -> dict[str, Any]:
+        return KnowledgeRagService(self.db).search(message, limit=limit, min_score=min_score)
+
+    async def knowledge_search_async(
+        self,
+        *,
+        message: str,
+        provider: LLMProvider | None = None,
+        request_id: str | None = None,
+        limit: int = 5,
+        min_score: float = 0.2,
+    ) -> dict[str, Any]:
         query_plan = None
         if provider is not None:
             query_plan = await KnowledgeQueryPlannerService(provider=provider).rewrite(message, request_id=request_id)
         service = KnowledgeRagService(self.db)
         try:
-            return service.search(message, limit=5, min_score=0.2, query_plan=query_plan)
+            return service.search(message, limit=limit, min_score=min_score, query_plan=query_plan)
         except TypeError:
-            # Tests and older adapters may monkeypatch KnowledgeRagService with the old signature.
-            return service.search(message, limit=5, min_score=0.2)
+            return service.search(message, limit=limit, min_score=min_score)
 
     def news_search(self, *, message: str, args: dict[str, Any] | None = None) -> dict[str, Any]:
         args = args or {}
@@ -133,8 +181,9 @@ class ChatToolExecutor:
                 "error_type": type(exc).__name__,
             }
 
-    def resume_profile(self, *, user_id: str) -> dict[str, Any]:
-        resume = ResumeRepository(self.db).get_default_by_user_id(user_id=user_id)
+    def resume_profile(self, *, user_id: str, latest: bool = False) -> dict[str, Any]:
+        repository = ResumeRepository(self.db)
+        resume = repository.get_latest_by_user_id(user_id=user_id) if latest else repository.get_default_by_user_id(user_id=user_id)
         if resume is None:
             return {"available": False, "score": None, "risks": []}
         score = resume.score_report or {}
@@ -146,6 +195,7 @@ class ChatToolExecutor:
             "risks": list(score.get("risks") or [])[:3],
             "skills": list((resume.parsed_content or {}).get("skills") or [])[:8],
         }
+
     def job_search(self, *, user_id: str, message: str, args: dict[str, Any] | None = None) -> dict[str, Any]:
         args = args or {}
         keyword = clean_optional_string(args.get("keyword")) or keyword_from_message(message)
@@ -220,7 +270,7 @@ class ChatToolExecutor:
 
         }
 
-    def application_list(self, *, user_id: str) -> dict[str, Any]:
+    def application_list(self, *, user_id: str, limit: int = 10) -> dict[str, Any]:
         service = ApplicationService(
             ApplicationRepository(self.db),
             JobRepository(self.db),
@@ -228,9 +278,20 @@ class ChatToolExecutor:
         )
         payload = service.list_applications(user_id=user_id)
         statuses: dict[str, int] = {}
-        for item in payload.get("items", []):
-            statuses[item.get("status", "unknown")] = statuses.get(item.get("status", "unknown"), 0) + 1
-        return {"total": payload.get("total", 0), "statuses": statuses}
+        items: list[dict[str, Any]] = []
+        for item in list(payload.get("items") or []):
+            status = item.get("status", "unknown")
+            statuses[status] = statuses.get(status, 0) + 1
+            if len(items) < limit:
+                items.append(
+                    {
+                        "application_id": item.get("application_id"),
+                        "status": status,
+                        "job": item.get("job") or {},
+                        "tracking_notes": item.get("tracking_notes") or {},
+                    }
+                )
+        return {"total": payload.get("total", 0), "statuses": statuses, "items": items}
 
     async def _enrich_job_explanations(
         self,
@@ -330,7 +391,6 @@ def city_from_message(message: str) -> str | None:
         if city.lower() in message.lower():
             return city
     return None
-    return None
 
 
 def rule_tool_args_from_message(*, message: str, tools: list[str]) -> dict[str, Any]:
@@ -424,3 +484,11 @@ def normalize_limit(value: Any, *, default: int, maximum: int) -> int:
     except (TypeError, ValueError):
         parsed = default
     return max(1, min(parsed, maximum))
+
+
+def normalize_min_score(value: Any, *, default: float) -> float:
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        parsed = default
+    return max(0.0, min(parsed, 1.0))

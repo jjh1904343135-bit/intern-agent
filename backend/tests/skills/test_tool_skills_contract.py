@@ -28,6 +28,7 @@ EXPECTED_SKILLS = {
     "interview-state-tool": ["inspect_interview_state.py"],
     "job-search-tool": ["discover_jobs.py"],
     "knowledge-search-tool": ["search_knowledge.py"],
+    "news-search-tool": [],
     "llm-provider-tool": ["check_provider.py"],
     "resume-profile-tool": ["inspect_resume_profile.py"],
     "runtime-ops-tool": [],
@@ -85,6 +86,9 @@ def test_each_tool_skill_has_required_contract_sections() -> None:
         assert metadata["name"] == skill_name
         assert metadata["description"].startswith("Use when")
         assert re.fullmatch(r"[a-z0-9-]+", metadata["name"])
+        assert metadata.get("runtime_tool"), f"{skill_name} missing runtime_tool"
+        assert metadata.get("runtime_kind") in {"runtime", "diagnostic"}, f"{skill_name} missing valid runtime_kind"
+        assert metadata.get("agent_scopes"), f"{skill_name} missing agent_scopes"
         for section in REQUIRED_SECTIONS:
             assert section in markdown, f"{skill_name} missing {section}"
 

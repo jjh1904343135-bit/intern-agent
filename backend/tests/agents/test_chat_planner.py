@@ -133,3 +133,37 @@ async def test_mock_provider_uses_rule_plan_without_calling_llm() -> None:
     assert plan.intent == "job_search"
     assert "job_search" in plan.tools
     assert provider.calls == 0
+
+
+@pytest.mark.asyncio
+async def test_llm_planner_scope_allows_dynamic_knowledge_search() -> None:
+    provider = FakePlannerProvider(
+        response='{"intent":"career_coaching","steps":["answer technical question"],'
+        '"tools":["knowledge_search"],"confidence":0.9}'
+    )
+
+    plan = await ChatPlannerService(provider=provider, enabled=True).plan(
+        message="JVM 怎么答",
+        history=[],
+    )
+
+    assert plan.source == "llm"
+    assert plan.intent == "career_coaching"
+    assert plan.tools == ["knowledge_search"]
+
+
+@pytest.mark.asyncio
+async def test_llm_planner_scope_allows_dynamic_news_search() -> None:
+    provider = FakePlannerProvider(
+        response='{"intent":"career_coaching","steps":["search current news"],'
+        '"tools":["news_search"],"confidence":0.88}'
+    )
+
+    plan = await ChatPlannerService(provider=provider, enabled=True).plan(
+        message="帮我搜 AI Agent 最新动态",
+        history=[],
+    )
+
+    assert plan.source == "llm"
+    assert plan.intent == "career_coaching"
+    assert plan.tools == ["news_search"]

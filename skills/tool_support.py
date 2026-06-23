@@ -67,3 +67,24 @@ def safe_memory_item(memory: dict[str, Any]) -> dict[str, Any]:
         "source": memory.get("source"),
         "source_ref": memory.get("source_ref") or {},
     }
+
+
+def run_chat_runtime_tool(
+    *,
+    db: Any,
+    tool_name: str,
+    user_id: str | None,
+    message: str,
+    tool_args: dict[str, Any] | None = None,
+    intent: str = "diagnostic",
+) -> dict[str, Any]:
+    from app.services.chat_tool_service import ChatToolExecutor
+
+    result = ChatToolExecutor(db=db).run(
+        user_id=user_id or "",
+        intent=intent,
+        message=message,
+        tools=[tool_name],
+        tool_args=tool_args or {},
+    )
+    return result.get(tool_name) or {}

@@ -1,12 +1,15 @@
 ---
 name: job-search-tool
 description: Use when searching or explaining InternAgent job discovery, recommendation, match scoring, source labels, query expansion, city filters, or missing skills.
+runtime_tool: job_search
+runtime_kind: runtime
+agent_scopes: chat,supervisor,chat_planner,interview
 ---
 
 # Job Search Tool
 
 ## Tool Contract
-Use this skill to run the project job discovery pipeline through `JobService.discover_jobs`. It reuses repository search, taxonomy, dedupe, recommendation scoring, and resume-aware matching when a user is supplied.
+Use this skill to run the runtime `job_search` tool through `ChatToolExecutor` and the in-process tool registry. The handler delegates to `JobService.search_jobs`, repository search, taxonomy, dedupe, recommendation scoring, and resume-aware matching when a user is supplied.
 
 ## Script Usage
 Run inside the API container:
@@ -16,7 +19,7 @@ docker compose exec api python /app/skills/job-search-tool/scripts/discover_jobs
 Inputs: `--keyword`, `--city`, `--experience`, `--skills`, `--limit`, optional `--user-id` or `--email`.
 
 ## Output Contract
-The script emits compact JSON: `total`, `source_kind`, `fallback_notice`, `query_expansions`, and `jobs[]` with title, company, city, source, URL, recommendation score, matched/missing skills, and priority. It never claims a static fallback is live market evidence.
+The script is a CLI wrapper around the same runtime handler and emits compact JSON: `total`, `keyword`, `city`, `experience`, `skills`, `source_kind`, `fallback_notice`, `query_expansions`, `top_titles`, `jobs[]`, and `apply_urls`. It never claims a static fallback is live market evidence.
 
 ## Answer Synthesis
 Present only returned jobs. Mention source and fallback notices. For resume-aware results, explain matched and missing skills. Never say the system submitted an application.

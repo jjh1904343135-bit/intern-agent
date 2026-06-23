@@ -6,6 +6,7 @@ from typing import Any
 from app.agents.chat.plan_schema import ALLOWED_CHAT_INTENTS, ALLOWED_CHAT_TOOLS, ChatPlan
 from app.agents.chat.plan_validator import ChatPlanValidator
 from app.agents.runtime import AgentContext, AgentResult, AgentRunner
+from app.agents.skills_registry import tool_manifest_for_scope
 from app.agents.supervisor import SupervisorAgent
 from app.core.providers.base import LLMProvider
 from app.core.settings import settings
@@ -38,8 +39,12 @@ class RuleBasedChatPlanner:
         intent = SupervisorAgent._detect_intent(message)
         steps = SupervisorAgent._steps_for_intent(intent)
         tools = SupervisorAgent._tools_for_intent(intent)
-        if SupervisorAgent._should_use_knowledge_search(message=message, intent=intent) and "knowledge_search" not in tools:
+        if intent != "job_search" and SupervisorAgent._should_use_knowledge_search(message=message, intent=intent) and "knowledge_search" not in tools:
             tools.append("knowledge_search")
+        if SupervisorAgent._looks_like_news_search(message) and "news_search" not in tools:
+            tools.append("news_search")
+            if "job_search" in tools and not SupervisorAgent._looks_like_job_search(message):
+                tools.remove("job_search")
         return ChatPlan(
             intent=intent,
             steps=steps,
@@ -70,6 +75,8 @@ class ChatPlannerService:
         if not self.enabled or self.provider.name.lower() == "mock":
             return self.rule_planner.plan(message=message, history=history, source="rule")
 
+        seed_plan = self.rule_planner.plan(message=message, history=history, source="rule_seed")
+        scoped_tools = seed_plan.tools
         try:
             rendered = PromptRegistry().render(
                 "chat/planner",
@@ -77,7 +84,8 @@ class ChatPlannerService:
                     "message": message,
                     "history_text": self._history_to_text(history or []),
                     "allowed_intents": sorted(ALLOWED_CHAT_INTENTS),
-                    "allowed_tools": sorted(ALLOWED_CHAT_TOOLS),
+                    "allowed_tools": scoped_tools,
+                    "tool_guidance": tool_manifest_for_scope(agent_name="chat_planner", intent=seed_plan.intent, tools=scoped_tools),
                 },
             )
             result = await AgentRunner().run(
@@ -108,7 +116,7 @@ class ChatPlannerService:
                 issues=[f"planner_unavailable:{exc.__class__.__name__}"],
             )
 
-        validation = self.validator.validate(payload)
+        validation = self.validator.validate(payload, allowed_tools=set(scoped_tools))
         if validation.fallback_required or validation.plan is None:
             return self.rule_planner.plan(
                 message=message,

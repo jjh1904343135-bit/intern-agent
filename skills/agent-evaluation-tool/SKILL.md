@@ -1,6 +1,9 @@
 ---
 name: agent-evaluation-tool
 description: Use when running Agent golden-case evaluation, checking intent accuracy, tool-call accuracy, RAG grounding, job matching, interview follow-up policy, or resume rubric compliance.
+runtime_tool: agent_evaluation
+runtime_kind: diagnostic
+agent_scopes: diagnostic
 ---
 
 # Agent Evaluation Tool

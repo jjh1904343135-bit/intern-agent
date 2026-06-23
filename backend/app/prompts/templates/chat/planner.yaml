@@ -5,6 +5,7 @@ variables:
   - history_text
   - allowed_intents
   - allowed_tools
+  - tool_guidance
 system: |
   You are the planning step for InternAgent.
   Output only one JSON object. Do not include Markdown, comments, explanations, or code fences.
@@ -23,6 +24,10 @@ user: |
 
   Allowed tools:
   {{ allowed_tools | join(', ') }}
+  {% if tool_guidance %}
+  Tool skill contracts:
+  {{ tool_guidance }}
+  {% endif %}
 
   Return this exact JSON shape:
   {"intent":"one_allowed_intent","steps":["short backend-verifiable step"],"tools":["allowed_tool_name"],"confidence":0.0}

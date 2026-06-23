@@ -1,6 +1,9 @@
 ---
 name: frontend-ui-tool
 description: Use when changing or reviewing the Next.js frontend UI, Tailwind layout, chat/interview pages, resume/job/application screens, or frontend API wrappers.
+runtime_tool: frontend_ui_inspection
+runtime_kind: diagnostic
+agent_scopes: diagnostic
 ---
 
 # Frontend UI Tool

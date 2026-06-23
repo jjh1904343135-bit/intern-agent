@@ -1,6 +1,9 @@
 ---
 name: backend-service-tool
 description: Use when inspecting FastAPI routes, controllers, backend service boundaries, repository-backed endpoints, API surface, or route availability.
+runtime_tool: backend_service_inspection
+runtime_kind: diagnostic
+agent_scopes: diagnostic
 ---
 
 # Backend Service Tool

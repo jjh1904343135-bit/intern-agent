@@ -1,6 +1,9 @@
 ---
 name: assistant-memory-tool
 description: Use when inspecting AI assistant file-based long-term memory, session JSONL archives, soft consolidation, Dream updates, or assistant context isolation.
+runtime_tool: assistant_memory
+runtime_kind: runtime
+agent_scopes: chat,supervisor,telegram
 ---
 
 # Assistant Memory Tool
@@ -26,7 +29,7 @@ Use this skill to inspect the memory boundary:
 - Soft consolidation appends summaries to `memory/history.jsonl`; it does not overwrite raw `sessions/*.jsonl`.
 - Dream updates are minimal local edits to USER/MEMORY/SOUL; no git commit or hidden reasoning exposure.
 
-Legacy `assistant_memories` scripts still exist for older audit data, but the current AI assistant runtime context comes from `runtime/ai_assistant_memory`.
+The runtime `assistant_memory` skill is automatic context injected by ChatService from `runtime/ai_assistant_memory`; CLI scripts remain diagnostic wrappers for inspecting legacy database snapshots and exported Markdown metadata.
 
 ## Script Usage
 Inspect legacy database memories if needed:

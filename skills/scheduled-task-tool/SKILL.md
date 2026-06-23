@@ -1,6 +1,9 @@
 ---
 name: scheduled-task-tool
 description: Use when creating, listing, testing, or debugging Qingcheng AI scheduled tasks, task inbox results, worker execution, natural-language reminder parsing, or Telegram task commands.
+runtime_tool: scheduled_task
+runtime_kind: runtime
+agent_scopes: notification,telegram,scheduled_worker
 ---
 
 # Scheduled Task Tool

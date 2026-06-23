@@ -18,7 +18,7 @@ class ChatPlanValidator:
     allowed_intents = ALLOWED_CHAT_INTENTS
     allowed_tools = ALLOWED_CHAT_TOOLS
 
-    def validate(self, payload: dict[str, Any]) -> ChatPlanValidation:
+    def validate(self, payload: dict[str, Any], *, allowed_tools: set[str] | None = None) -> ChatPlanValidation:
         issues: list[str] = []
         intent = str(payload.get("intent") or "").strip()
         if intent not in self.allowed_intents:
@@ -30,6 +30,7 @@ class ChatPlanValidator:
             steps = SupervisorAgent._steps_for_intent(intent)
             issues.append("empty_steps_defaulted")
 
+        current_allowed_tools = allowed_tools or self.allowed_tools
         raw_tools = self._clean_string_list(payload.get("tools"))
         tools: list[str] = []
         seen: set[str] = set()
@@ -38,13 +39,13 @@ class ChatPlanValidator:
                 issues.append(f"duplicate_tool:{tool}")
                 continue
             seen.add(tool)
-            if tool not in self.allowed_tools:
+            if tool not in current_allowed_tools:
                 issues.append(f"unauthorized_tool:{tool}")
                 continue
             tools.append(tool)
 
         if not tools:
-            tools = SupervisorAgent._tools_for_intent(intent)
+            tools = [tool for tool in SupervisorAgent._tools_for_intent(intent) if tool in current_allowed_tools]
             issues.append("empty_tools_defaulted")
 
         confidence = self._confidence(payload.get("confidence"))

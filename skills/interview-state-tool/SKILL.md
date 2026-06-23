@@ -1,6 +1,9 @@
 ---
 name: interview-state-tool
 description: Use when inspecting simulated interview Agent short-term session state, job-resume binding, question plan progress, answer signals, difficulty, follow-up strategy, or remaining focus.
+runtime_tool: interview_state
+runtime_kind: runtime
+agent_scopes: interview
 ---
 
 # Interview State Tool

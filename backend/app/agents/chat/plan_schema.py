@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from app.agents.skills_registry import allowed_chat_tools
+
 
 ALLOWED_CHAT_INTENTS = {
     "job_search",
@@ -11,13 +13,7 @@ ALLOWED_CHAT_INTENTS = {
     "career_coaching",
 }
 
-ALLOWED_CHAT_TOOLS = {
-    "resume_profile",
-    "job_search",
-    "application_list",
-    "knowledge_search",
-    "news_search",
-}
+ALLOWED_CHAT_TOOLS = allowed_chat_tools()
 
 
 @dataclass(frozen=True)

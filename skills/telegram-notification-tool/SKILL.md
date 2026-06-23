@@ -1,6 +1,9 @@
 ---
 name: telegram-notification-tool
 description: Use when configuring, testing, or explaining Qingcheng AI Telegram binding, AI-assistant chat bridging, proactive notification candidates, LLM send/skip decisions, cooldowns, quiet hours, or Telegram delivery failures.
+runtime_tool: telegram_notification
+runtime_kind: runtime
+agent_scopes: notification,telegram
 ---
 
 # Telegram Notification Tool

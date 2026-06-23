@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from tool_support import bootstrap_project_paths, emit, fail, ok, resolve_user_id, trim_list
+from tool_support import bootstrap_project_paths, emit, fail, ok, resolve_user_id, run_chat_runtime_tool
 
 TOOL = "resume-profile-tool"
 
@@ -28,7 +28,6 @@ def main() -> int:
     try:
         bootstrap_project_paths()
         from app.core.database import session_local
-        from app.repositories.resume_repository import ResumeRepository
 
         db = session_local()
         try:
@@ -36,32 +35,16 @@ def main() -> int:
             if not resolved_user_id:
                 emit(ok(TOOL, {"available": False, "reason": "user_not_found"}, input_payload=input_payload))
                 return 0
-            repository = ResumeRepository(db)
-            resume = repository.get_latest_by_user_id(user_id=resolved_user_id) if args.latest else repository.get_default_by_user_id(user_id=resolved_user_id)
-            if resume is None:
-                emit(ok(TOOL, {"available": False, "user_id": resolved_user_id, "reason": "resume_not_found"}, input_payload=input_payload))
-                return 0
-            score = resume.score_report or {}
-            parsed = resume.parsed_content or {}
-            emit(
-                ok(
-                    TOOL,
-                    {
-                        "available": True,
-                        "user_id": resolved_user_id,
-                        "resume_id": str(resume.id),
-                        "file_name": resume.file_name,
-                        "parse_status": resume.parse_status,
-                        "score": score.get("overall_score"),
-                        "rubric_version": score.get("rubric_version"),
-                        "risks": trim_list(score.get("risks"), 3),
-                        "skills": trim_list(parsed.get("skills"), 8),
-                        "dimension_count": len(score.get("dimensions") or []),
-                        "has_raw_text": bool(parsed.get("raw_text")),
-                    },
-                    input_payload=input_payload,
-                )
+            payload = run_chat_runtime_tool(
+                db=db,
+                tool_name="resume_profile",
+                user_id=resolved_user_id,
+                message="inspect resume profile",
+                intent="resume_review",
+                tool_args={"resume_profile": {"latest": args.latest}},
             )
+            payload["user_id"] = resolved_user_id
+            emit(ok(TOOL, payload, input_payload=input_payload))
             return 0
         finally:
             db.close()

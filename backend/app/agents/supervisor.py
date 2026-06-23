@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from app.agents.skills_registry import tool_manifest_for_scope, tools_for_intent
 from app.prompts import PromptRegistry
 
 
@@ -29,7 +30,7 @@ class SupervisorAgent:
         intent = self._detect_intent(message)
         steps = self._steps_for_intent(intent)
         tools = self._tools_for_intent(intent)
-        if self._should_use_knowledge_search(message=message, intent=intent) and "knowledge_search" not in tools:
+        if intent != "job_search" and self._should_use_knowledge_search(message=message, intent=intent) and "knowledge_search" not in tools:
             tools.append("knowledge_search")
         if self._looks_like_news_search(message) and "news_search" not in tools:
             tools.append("news_search")
@@ -73,6 +74,7 @@ class SupervisorAgent:
                 "history_text": history_text,
                 "context_text": context_text,
                 "response_contract": self._response_contract_for_intent(intent),
+                "tool_guidance": tool_manifest_for_scope(agent_name=self.agent_name, intent=intent, tools=list(tools)),
             },
         )
         return SupervisorTurn(
@@ -193,15 +195,7 @@ class SupervisorAgent:
 
     @staticmethod
     def _tools_for_intent(intent: str) -> list[str]:
-        # 这里定义 Agent 可选工具集合；真正执行仍在 ChatService 的 allowlist 中完成。
-        mapping = {
-            "job_search": ["resume_profile", "job_search"],
-            "resume_review": ["resume_profile"],
-            "interview_practice": ["resume_profile", "job_search"],
-            "application_tracking": ["application_list"],
-            "career_coaching": ["resume_profile", "application_list"],
-        }
-        return mapping.get(intent, ["resume_profile"])
+        return tools_for_intent(intent, agent_name="supervisor")
 
     @staticmethod
     def _should_use_knowledge_search(*, message: str, intent: str) -> bool:

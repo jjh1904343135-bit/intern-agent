@@ -1,6 +1,9 @@
 ---
 name: chat-routing-tool
 description: Use when inspecting or explaining Qingcheng AI chat complexity classification, prompt-template injection, SupervisorAgent routing, selected tool allowlists, or agent planning for a user message.
+runtime_tool: chat_routing_inspection
+runtime_kind: diagnostic
+agent_scopes: diagnostic
 ---
 
 # Chat Routing Tool
