@@ -115,12 +115,15 @@ def analyze_answer(*, answer: str, planned_question: dict, job_profile: dict) ->
     if not _has_specific_evidence(text):
         red_flags.append("缺少具体场景或结果证据")
 
+    specificity = max(_score_specificity(text), min(5, len(mentioned_skills) + 1))
+    ownership = _score_ownership(text)
+
     return AnswerSignals(
         completeness=_score_by_length(text),
         correctness=_score_expected_hits(text=text, expected=expected),
         depth=_score_depth(text),
-        specificity=_score_specificity(text),
-        ownership=_score_ownership(text),
+        specificity=specificity,
+        ownership=ownership,
         red_flags=red_flags,
         mentioned_skills=mentioned_skills,
         missing_expected_points=missing[:5],
@@ -272,13 +275,30 @@ def _score_specificity(text: str) -> int:
 
 
 def _score_ownership(text: str) -> int:
-    ownership_words = ["我负责", "我主导", "我设计", "我实现", "我推动", "我协调", "我验证", "我复盘", "我的职责"]
+    ownership_words = [
+        "我负责",
+        "我在",
+        "我参与",
+        "我主导",
+        "我设计",
+        "我实现",
+        "我推动",
+        "我协调",
+        "我验证",
+        "我复盘",
+        "我搭建",
+        "我补",
+        "我的职责",
+    ]
     hits = sum(1 for item in ownership_words if item in text)
     return min(5, max(1, hits + 1))
 
 
 def _has_ownership_signal(text: str) -> bool:
-    return any(item in text for item in ["我负责", "我主导", "我设计", "我实现", "我推动", "我协调", "我的职责"])
+    return any(
+        item in text
+        for item in ["我负责", "我在", "我参与", "我主导", "我设计", "我实现", "我推动", "我协调", "我搭建", "我的职责"]
+    )
 
 
 def _has_specific_evidence(text: str) -> bool:

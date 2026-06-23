@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import random
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -18,6 +18,7 @@ from app.repositories.job_repository import JobRepository
 from app.repositories.notification_repository import NotificationEventRepository, TelegramAccountRepository
 from app.repositories.resume_repository import ResumeRepository
 from app.services.news_search_service import NewsSearchService
+from app.services.reflection_service import ReflectionService
 from app.services.telegram_client import TelegramBotClient
 
 REMINDER_WORD = "\u63d0\u9192"
@@ -218,6 +219,7 @@ class ProactiveNotificationService:
     ):
         self.db = db
         self.bot_client = bot_client
+        self.provider = provider
         self.decider = ProactiveNotificationDecider(provider=provider, timezone_name=timezone_name)
         self.gate = ProactiveRuleGate(
             quiet_start_hour=quiet_start_hour,
@@ -287,6 +289,36 @@ class ProactiveNotificationService:
                     if event_repository.should_record_skip(candidate=candidate, channel="telegram", reason=decision.reason, now=now):
                         event_repository.record_skip(candidate=candidate, channel="telegram", reason=decision.reason, now=now, decision=decision.raw)
                     continue
+                reflection = await ReflectionService(provider=self.provider).review_or_degrade(
+                    channel="notification",
+                    user_request=candidate.title,
+                    candidate=decision.message,
+                    agent_run_id=f"notification:{candidate.event_key}",
+                    tool_context={
+                        "tool_args": {
+                            "event_key": candidate.event_key,
+                            "event_type": candidate.event_type,
+                            "severity": candidate.severity,
+                            "evidence": candidate.evidence,
+                            "message_hint": candidate.message_hint,
+                        }
+                    },
+                    metadata={
+                        "channel": "telegram",
+                        "decision_reason": decision.reason,
+                        "priority": decision.priority,
+                    },
+                )
+                if reflection.status == "blocked_or_degraded":
+                    payload = {**decision.raw, "reflection": reflection.metadata}
+                    if event_repository.should_record_skip(candidate=candidate, channel="telegram", reason="reflection_blocked", now=now):
+                        event_repository.record_skip(candidate=candidate, channel="telegram", reason="reflection_blocked", now=now, decision=payload)
+                    continue
+                decision = replace(
+                    decision,
+                    message=reflection.content,
+                    raw={**decision.raw, "reflection": reflection.metadata},
+                )
                 result = self.bot_client.send_message(chat_id=str(account.chat_id), text=decision.message)
                 if result.ok:
                     event_repository.record_sent(candidate=candidate, channel="telegram", decision=decision, now=now)

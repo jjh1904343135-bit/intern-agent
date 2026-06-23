@@ -28,6 +28,7 @@ from app.services.assistant_memory_markdown_service import AssistantMemoryMarkdo
 from app.services.chat_output_format import format_assistant_plain_text
 from app.services.chat_tool_service import ChatToolArgumentExtractor, ChatToolExecutor, city_from_message, keyword_from_message
 from app.services.citation_protocol import build_citation_protocol, normalize_knowledge_citations
+from app.services.reflection_service import ReflectionService
 from app.services.scheduled_task_service import ScheduledTaskChatResult, ScheduledTaskService
 from app.services.streaming import chunk_text, encode_sse_event, stream_event
 from app.services.trace import (
@@ -304,33 +305,7 @@ class ChatService:
                 if not content_delta:
                     continue
                 raw_parts.append(content_delta)
-                plain_so_far = format_assistant_plain_text("".join(raw_parts))
-                outgoing_delta = self._plain_stream_delta(clean_so_far=plain_so_far, emitted_text=emitted_text)
-                if not outgoing_delta:
-                    continue
-                if first_token_latency_ms is None:
-                    first_token_latency_ms = int((time.perf_counter() - started_at) * 1000)
-                delta_count += 1
-                emitted_text += outgoing_delta
-                yield stream_event(
-                    "delta",
-                    conversation_id=conversation_id,
-                    message_id=assistant_message_id,
-                    content_delta=outgoing_delta,
-                )
             final_text = format_assistant_plain_text("".join(raw_parts))
-            tail_delta = self._plain_stream_delta(clean_so_far=final_text, emitted_text=emitted_text)
-            if tail_delta:
-                if first_token_latency_ms is None:
-                    first_token_latency_ms = int((time.perf_counter() - started_at) * 1000)
-                delta_count += 1
-                emitted_text += tail_delta
-                yield stream_event(
-                    "delta",
-                    conversation_id=conversation_id,
-                    message_id=assistant_message_id,
-                    content_delta=tail_delta,
-                )
             if not final_text.strip():
                 raise ClaudeProviderError("model returned empty content", error_type="empty_response")
         except asyncio.CancelledError:
@@ -382,16 +357,39 @@ class ChatService:
             source = "fallback_rule"
             status = "fallback"
             issues.append(exc.message)
-            for content_delta in chunk_text(final_text):
-                if first_token_latency_ms is None:
-                    first_token_latency_ms = int((time.perf_counter() - started_at) * 1000)
-                delta_count += 1
-                yield stream_event(
-                    "delta",
-                    conversation_id=conversation_id,
-                    message_id=assistant_message_id,
-                    content_delta=content_delta,
-                )
+
+        reflection = await ReflectionService(provider=provider).review_or_degrade(
+            channel="rag" if tool_context.get("knowledge_search") else "chat",
+            user_request=effective_message,
+            candidate=final_text,
+            agent_run_id=agent_run_id,
+            tool_context=tool_context,
+            metadata={
+                "intent": turn.intent,
+                "tools": turn.tools,
+                "source": source,
+                "status": status,
+                "request_id": request_id,
+                "assistant_type": AI_ASSISTANT_TYPE,
+            },
+        )
+        final_text = format_assistant_plain_text(reflection.content)
+        runtime_metadata_patch.update(reflection.metadata)
+        if reflection.status == "blocked_or_degraded":
+            status = "blocked_or_degraded"
+            source = "reflection_agent"
+        issues.extend(reflection.issues)
+        for content_delta in chunk_text(final_text):
+            if first_token_latency_ms is None:
+                first_token_latency_ms = int((time.perf_counter() - started_at) * 1000)
+            delta_count += 1
+            emitted_text += content_delta
+            yield stream_event(
+                "delta",
+                conversation_id=conversation_id,
+                message_id=assistant_message_id,
+                content_delta=content_delta,
+            )
 
         validation_status = "passed" if final_text.strip() else "failed"
         lifecycle.complete("AfterReasoning", status=status, delta_count=delta_count, validation_status=validation_status)
@@ -514,8 +512,18 @@ class ChatService:
             message_id=message_id,
             metadata={**metadata, "status": "running"},
         )
+        reflection = await ReflectionService(provider=provider).review_or_degrade(
+            channel="chat",
+            user_request=f"memory command: {result.command}",
+            candidate=result.reply,
+            agent_run_id=agent_run_id,
+            tool_context={},
+            metadata=metadata,
+        )
+        reply = format_assistant_plain_text(reflection.content)
+        metadata.update(reflection.metadata)
         delta_count = 0
-        for delta in chunk_text(result.reply):
+        for delta in chunk_text(reply):
             delta_count += 1
             yield stream_event(
                 "delta",
@@ -529,7 +537,7 @@ class ChatService:
             "end",
             conversation_id=conversation_id,
             message_id=message_id,
-            full_content=result.reply,
+            full_content=reply,
             metadata=metadata,
         )
 
@@ -639,6 +647,16 @@ class ChatService:
             metadata={**base_metadata, "first_token_latency_ms": None, "delta_count": 0},
         )
         full_text = format_assistant_plain_text(result.reply or "定时任务已处理。")
+        reflection = await ReflectionService(provider=provider).review_or_degrade(
+            channel="scheduled_task",
+            user_request=user_message,
+            candidate=full_text,
+            agent_run_id=agent_run_id,
+            tool_context={},
+            metadata=base_metadata,
+        )
+        full_text = format_assistant_plain_text(reflection.content)
+        base_metadata = {**base_metadata, **reflection.metadata}
         delta_count = 0
         first_token_latency_ms: int | None = None
         for content_delta in chunk_text(full_text):

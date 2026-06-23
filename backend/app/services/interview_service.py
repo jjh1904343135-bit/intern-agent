@@ -26,6 +26,7 @@ from app.repositories.interview_session_repository import InterviewSessionReposi
 from app.repositories.job_repository import JobRepository
 from app.repositories.resume_repository import ResumeRepository
 from app.services.assistant_memory_markdown_service import AssistantMemoryMarkdownService
+from app.services.reflection_service import ReflectionService
 from app.services.streaming import chunk_text, stream_event
 from app.services.trace import (
     build_eval_tags,
@@ -299,16 +300,7 @@ class InterviewService:
             ):
                 if not content_delta:
                     continue
-                if first_token_latency_ms is None:
-                    first_token_latency_ms = int((time.perf_counter() - started_at) * 1000)
-                delta_count += 1
                 full_parts.append(content_delta)
-                yield stream_event(
-                    "delta",
-                    conversation_id=conversation_id,
-                    message_id=assistant_message_id,
-                    content_delta=content_delta,
-                )
             final_text = "".join(full_parts)
             if not final_text.strip():
                 raise ClaudeProviderError("model returned empty content", error_type="empty_response")
@@ -317,16 +309,57 @@ class InterviewService:
             source = "fallback_rule"
             issues.append(exc.message)
             final_text = f"{rule_feedback['feedback_text']} {rule_feedback['follow_up_question']}"
-            for content_delta in chunk_text(final_text):
-                if first_token_latency_ms is None:
-                    first_token_latency_ms = int((time.perf_counter() - started_at) * 1000)
-                delta_count += 1
-                yield stream_event(
-                    "delta",
-                    conversation_id=conversation_id,
-                    message_id=assistant_message_id,
-                    content_delta=content_delta,
-                )
+
+        reflection = await ReflectionService(provider=provider).review_or_degrade(
+            channel="interview",
+            user_request=answer,
+            candidate=final_text,
+            agent_run_id=agent_run_id,
+            tool_context={
+                "interview": {
+                    "question": question,
+                    "question_id": round_info["question_id"],
+                    "round_index": round_info["round_index"],
+                    "job": {
+                        "id": str(session.job_id),
+                        "title": getattr(job, "title", None),
+                        "company": getattr(job, "company", None),
+                    },
+                    "rule_feedback": rule_feedback,
+                    "agent_update": {
+                        "answer_signals": agent_update.get("answer_signals"),
+                        "evaluation_state": agent_update.get("evaluation_state"),
+                        "followup_strategy": agent_update.get("followup_strategy"),
+                        "next_action": agent_update.get("next_action"),
+                        "continue_reason": agent_update.get("continue_reason"),
+                    },
+                    "memory_used": memory_context,
+                }
+            },
+            metadata={
+                "mode": session.mode,
+                "source": source,
+                "status": status,
+                "request_id": request_id,
+                "assistant_type": INTERVIEW_ASSISTANT_TYPE,
+            },
+        )
+        final_text = reflection.content
+        if reflection.status == "blocked_or_degraded":
+            status = "blocked_or_degraded"
+            source = "reflection_agent"
+        issues.extend(reflection.issues)
+
+        for content_delta in chunk_text(final_text):
+            if first_token_latency_ms is None:
+                first_token_latency_ms = int((time.perf_counter() - started_at) * 1000)
+            delta_count += 1
+            yield stream_event(
+                "delta",
+                conversation_id=conversation_id,
+                message_id=assistant_message_id,
+                content_delta=content_delta,
+            )
 
         messages = list(session.messages or [])
         next_status = self._status_from_agent_update(agent_update)
@@ -413,6 +446,7 @@ class InterviewService:
                 "feedback_score": rule_feedback["overall_score"],
                 "dimensions": rule_feedback["dimensions"],
                 "issues": issues,
+                **reflection.metadata,
                 "evidence_summary": build_interview_evidence_summary(agent_update=agent_update),
                 "safety_boundary": build_safety_boundary(assistant_type=INTERVIEW_ASSISTANT_TYPE, tools=[]),
                 "agent": {

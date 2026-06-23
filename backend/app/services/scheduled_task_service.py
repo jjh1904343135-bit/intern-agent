@@ -264,6 +264,10 @@ class ScheduledTaskService:
                 metadata = dict(event.get("metadata") or {})
         return full_content or "".join(deltas) or "定时任务已执行，但没有生成有效内容。", {
             "tool_calls_summary": metadata.get("tool_calls_summary") or [],
+            "reflection_verdict": metadata.get("reflection_verdict"),
+            "reflection_status": metadata.get("reflection_status"),
+            "reflection_scores": metadata.get("reflection_scores"),
+            "reflection_issues_count": metadata.get("reflection_issues_count"),
             "agent_run_id": metadata.get("agent_run_id"),
             "request_id": metadata.get("request_id"),
             "model": metadata.get("model"),

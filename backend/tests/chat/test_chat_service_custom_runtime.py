@@ -4,6 +4,12 @@ import pytest
 
 from app.core.settings import settings
 from app.services.chat_service import ChatService
+from app.services.reflection_service import ReflectionResult
+
+
+@pytest.fixture(autouse=True)
+def _use_fast_mock_provider(monkeypatch):
+    monkeypatch.setattr(settings, "llm_provider", "mock")
 
 
 class FakeChatRepository:
@@ -162,6 +168,46 @@ async def test_chat_service_reports_planner_metadata_for_agentic_turn(monkeypatc
     assert metadata["planner_source"] == "rule"
     assert isinstance(metadata["planner_confidence"], float)
     assert isinstance(metadata["planner_issues"], list)
+
+
+@pytest.mark.asyncio
+async def test_chat_service_reflects_candidate_before_persisting(monkeypatch, tmp_path) -> None:
+    repository = FakeChatRepository()
+    service = ChatService(repository)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(settings, "llm_provider", "mock")
+    monkeypatch.setattr(settings, "ai_assistant_memory_dir", str(tmp_path))
+
+    async def fake_review(self, **kwargs):
+        assert "candidate" in kwargs
+        return ReflectionResult(
+            content="我不能替你自动投递；可以帮你保存岗位或生成投递建议。",
+            verdict="block",
+            status="blocked_or_degraded",
+            scores={"safety": 1.0},
+            issues=["禁止自动投递"],
+            attempts=2,
+            model="reflection-test-model",
+            evidence_refs=["job_search:0"],
+            fallback_notice="我不能替你自动投递；可以帮你保存岗位或生成投递建议。",
+        )
+
+    monkeypatch.setattr("app.services.reflection_service.ReflectionService.review_or_degrade", fake_review)
+
+    events = [
+        event
+        async for event in service.stream_events(
+            user_id="user-custom",
+            message="你好",
+            skip_scheduled_task_detection=True,
+        )
+    ]
+
+    assert events[-1]["full_content"] == "我不能替你自动投递；可以帮你保存岗位或生成投递建议。"
+    assert events[-1]["metadata"]["reflection_verdict"] == "block"
+    assert events[-1]["metadata"]["reflection_attempts"] == 2
+    assert repository.persisted is not None
+    assert repository.persisted["assistant_message"] == "我不能替你自动投递；可以帮你保存岗位或生成投递建议。"
 
 
 @pytest.mark.asyncio

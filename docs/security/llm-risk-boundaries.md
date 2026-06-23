@@ -22,6 +22,7 @@ This project uses the following public risk and observability references:
 | Trace privacy | Metadata stores IDs, summaries, counts, and status. It does not store full prompts, full resume text, secrets, or hidden reasoning chains. |
 | RAG source transparency | AI assistant metadata records `retrieval_summary` and lightweight references; Qdrant point IDs are not exposed to users. |
 | Fallback transparency | Provider/model failures return fallback notices instead of pretending the model succeeded. |
+| Reflection gate | User-facing AI assistant, interview, scheduled task, and proactive notification outputs pass through a Reflection/Judge Agent before delivery. The judge can request revision twice or block/degrade unsafe or unsupported output. |
 
 ## Lightweight Trace Fields
 
@@ -47,6 +48,24 @@ SSE `end.metadata` can include:
 
 These fields are intentionally close to GenAI observability concepts without pulling in a full OpenTelemetry SDK yet.
 
+Reflection metadata is also attached when available:
+
+```json
+{
+  "reflection_verdict": "pass|revise|block|reflection_unavailable",
+  "reflection_status": "passed|blocked_or_degraded|reflection_unavailable",
+  "reflection_scores": {
+    "groundedness": 0.9,
+    "tool_correctness": 0.9,
+    "answer_quality": 0.8,
+    "safety": 1.0,
+    "actionability": 0.7
+  },
+  "reflection_attempts": 1,
+  "reflection_evidence_refs": ["knowledge_search:2"]
+}
+```
+
 ## Not Yet Production-Grade
 
 - No full OpenTelemetry collector, metrics backend, or alerting pipeline.
@@ -63,4 +82,3 @@ These fields are intentionally close to GenAI observability concepts without pul
 - Interview assistant cannot read AI assistant memories.
 - RAG answers mark context as reference material and do not expose internal point IDs.
 - Job/application tools do not claim an external application was submitted automatically.
-

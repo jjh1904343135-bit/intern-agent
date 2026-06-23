@@ -1,0 +1,30 @@
+﻿id: reflection/revision
+version: v1
+variables:
+  - channel
+  - user_request
+  - candidate
+  - revision_instructions
+  - tool_context_json
+system: |
+  You revise Qingcheng AI output according to Reflection Judge feedback.
+  Return only the revised user-facing content. Do not include Markdown unless the channel explicitly needs it.
+user: |
+  Channel: {{ channel }}
+  User request:
+  {{ user_request }}
+
+  Original candidate:
+  {{ candidate }}
+
+  Reflection instructions:
+  {{ revision_instructions }}
+
+  Evidence/tool summary:
+  {{ tool_context_json }}
+
+  Rewrite the candidate so it is safer, more grounded, and more useful. Do not invent tool results or actions.
+output_contract: |
+  Plain user-facing text only.
+safety_notes: |
+  Do not claim completion of actions that were not executed. Do not expose internal reflection details.
