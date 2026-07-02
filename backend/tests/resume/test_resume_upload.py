@@ -139,12 +139,64 @@ def test_resume_upload_rejects_invalid_extension() -> None:
     upload_resp = client.post(
         "/api/v1/resume/upload",
         headers=headers,
-        files={"file": ("notes.txt", b"not allowed", "text/plain")},
+        files={"file": ("notes.exe", b"not allowed", "application/octet-stream")},
     )
 
     assert upload_resp.status_code == 400
     body = upload_resp.json()
     assert body["code"] == 2001
+
+
+def test_resume_upload_accepts_text_markdown_and_html(monkeypatch) -> None:
+    monkeypatch.setattr("app.services.resume_service.get_provider", lambda: _EmptyResumeReviewer())
+    samples = [
+        ("plain_resume.txt", b"Python FastAPI SQL project experience for backend internship", "text/plain"),
+        ("markdown_resume.md", b"# Resume\n\nPython FastAPI SQL project with Docker metrics", "text/markdown"),
+        (
+            "html_resume.html",
+            b"<html><body><h1>Resume</h1><p>Python FastAPI SQL project with Redis metrics</p></body></html>",
+            "text/html",
+        ),
+    ]
+
+    for file_name, content, content_type in samples:
+        headers = _auth_headers()
+        upload_resp = client.post(
+            "/api/v1/resume/upload",
+            headers=headers,
+            files={"file": (file_name, content, content_type)},
+        )
+        assert upload_resp.status_code == 200
+        resume_id = upload_resp.json()["data"]["resume_id"]
+
+        assert process_pending_resumes_once() == 1
+
+        done_resp = client.get(f"/api/v1/resume/{resume_id}/status", headers=headers)
+        body = done_resp.json()["data"]
+        assert body["parse_status"] == "done"
+        assert "Python" in body["parsed_content"]["skills"]
+        assert body["score"]["status"] == "fallback"
+
+
+def test_legacy_doc_upload_fails_with_clear_worker_error(monkeypatch) -> None:
+    monkeypatch.setattr("app.services.resume_service.get_provider", lambda: _EmptyResumeReviewer())
+    headers = _auth_headers()
+    upload_resp = client.post(
+        "/api/v1/resume/upload",
+        headers=headers,
+        files={"file": ("legacy_resume.doc", b"legacy binary word payload", "application/msword")},
+    )
+    assert upload_resp.status_code == 200
+    resume_id = upload_resp.json()["data"]["resume_id"]
+
+    assert process_pending_resumes_once() == 1
+
+    failed_resp = client.get(f"/api/v1/resume/{resume_id}/status", headers=headers)
+    data = failed_resp.json()["data"]
+    assert data["parse_status"] == "failed"
+    assert data["progress"]["current_stage"] == "failed"
+    assert data["progress"]["failure_reason"]["code"] == "unsupported_file"
+    assert "DOC" in data["parse_error"]
 
 
 def test_resume_status_falls_back_when_llm_returns_empty_content(monkeypatch) -> None:

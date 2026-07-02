@@ -1,4 +1,4 @@
-"""CLI for ingesting DOCX interview notes into the AI assistant RAG index."""
+"""CLI for ingesting interview notes into the AI assistant RAG index."""
 
 from __future__ import annotations
 
@@ -12,8 +12,12 @@ from app.tools.embeddings.dashscope_adapter import EmbeddingProviderError, Embed
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Ingest a DOCX file into Qdrant knowledge_chunks.")
-    parser.add_argument("--path", required=True, help="Path to the DOCX file, for example /app/file/10万字总结.docx")
+    parser = argparse.ArgumentParser(description="Ingest a knowledge document into Qdrant knowledge_chunks.")
+    parser.add_argument(
+        "--path",
+        required=True,
+        help="Path to a PDF, DOCX, TXT, MD, or HTML knowledge document, for example /app/file/interview-notes.docx",
+    )
     args = parser.parse_args()
 
     path = Path(args.path)

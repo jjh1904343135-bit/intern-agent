@@ -4,7 +4,7 @@ from pathlib import Path
 
 from docx import Document
 
-from app.services.knowledge_ingestion import chunk_interview_notes, extract_docx_paragraphs
+from app.services.knowledge_ingestion import chunk_interview_notes, extract_docx_paragraphs, extract_knowledge_paragraphs
 
 
 def test_extract_docx_paragraphs_reads_non_empty_text(tmp_path: Path) -> None:
@@ -19,6 +19,23 @@ def test_extract_docx_paragraphs_reads_non_empty_text(tmp_path: Path) -> None:
     paragraphs = extract_docx_paragraphs(docx_path)
 
     assert paragraphs == ["基础篇", "1、 Java语言有哪些特点", "简单易学，支持多线程。"]
+
+
+def test_extract_knowledge_paragraphs_reads_text_markdown_and_html(tmp_path: Path) -> None:
+    samples = {
+        "notes.txt": "MySQL index question\nUse leftmost prefix and avoid function wrapping.",
+        "notes.md": "# Redis\n\nRedis uses memory, event loop, and efficient data structures.",
+        "notes.html": "<html><body><h1>JVM</h1><p>Heap, stack, method area, and program counter.</p></body></html>",
+    }
+
+    for file_name, content in samples.items():
+        path = tmp_path / file_name
+        path.write_text(content, encoding="utf-8")
+
+        paragraphs = extract_knowledge_paragraphs(path)
+
+        assert paragraphs
+        assert all("<" not in paragraph for paragraph in paragraphs)
 
 
 def test_chunk_interview_notes_keeps_section_question_and_overlap() -> None:

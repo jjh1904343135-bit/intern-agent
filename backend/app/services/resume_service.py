@@ -25,7 +25,7 @@ class ResumeServiceError(Exception):
 
 
 class ResumeService:
-    ALLOWED_EXTENSIONS = {".pdf", ".docx"}
+    ALLOWED_EXTENSIONS = {".pdf", ".docx", ".doc", ".txt", ".md", ".markdown", ".html", ".htm"}
     MAX_FILE_SIZE = 10 * 1024 * 1024
     RUBRIC_VERSION = "resume_score_v1"
     RULE_SCORE_VERSION = "resume_rule_v1"

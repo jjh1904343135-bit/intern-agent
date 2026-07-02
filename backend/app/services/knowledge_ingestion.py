@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import dataclass
+from html import unescape
 from pathlib import Path
 from uuid import NAMESPACE_URL, uuid5
 
@@ -15,8 +16,15 @@ from app.core.settings import settings
 from app.repositories.knowledge_repository import KnowledgeRepository
 from app.services.knowledge_markdown import MarkdownKnowledgeChunk, chunk_markdown_document
 from app.tools.embeddings.provider import embed_texts
+from app.tools.parsers.resume_document_loader import (
+    DocumentLoaderError,
+    DocumentLoaderUnavailable,
+    load_document_text_with_langchain,
+)
 from app.tools.retrievers.qdrant_retriever import delete_points_by_document_id, ensure_collection, upsert_point
 
+
+KNOWLEDGE_DOCUMENT_EXTENSIONS = {".pdf", ".docx", ".txt", ".md", ".markdown", ".html", ".htm"}
 
 TECH_KEYWORDS: dict[str, tuple[str, ...]] = {
     "Java": ("java", "jvm", "juc", "spring", "mybatis"),
@@ -75,6 +83,32 @@ def extract_docx_paragraphs(path: str | Path) -> list[str]:
     return clean_knowledge_paragraphs(paragraph.text for paragraph in doc.paragraphs)
 
 
+def extract_knowledge_paragraphs(path: str | Path) -> list[str]:
+    source_path = Path(path)
+    suffix = source_path.suffix.lower()
+    if suffix == ".doc":
+        raise ValueError("legacy DOC knowledge ingestion is unsupported without local conversion dependencies")
+    if suffix not in KNOWLEDGE_DOCUMENT_EXTENSIONS:
+        raise ValueError(f"unsupported knowledge document type: {suffix}")
+
+    if suffix == ".docx":
+        try:
+            paragraphs = extract_docx_paragraphs(source_path)
+            if paragraphs:
+                return paragraphs
+        except Exception:
+            pass
+
+    content = source_path.read_bytes()
+    text = _extract_knowledge_text_with_langchain(file_name=source_path.name, file_bytes=content)
+    if not text:
+        text = _extract_knowledge_text_fallback(suffix=suffix, file_bytes=content)
+    paragraphs = _knowledge_text_to_paragraphs(text)
+    if not paragraphs:
+        raise ValueError(f"knowledge document produced no readable text: {source_path.name}")
+    return paragraphs
+
+
 def clean_knowledge_paragraphs(paragraphs: list[str] | tuple[str, ...] | object) -> list[str]:
     """Clean interview-note paragraphs before chunking.
 
@@ -94,6 +128,41 @@ def clean_knowledge_paragraphs(paragraphs: list[str] | tuple[str, ...] | object)
         seen.add(fingerprint)
         cleaned.append(text)
     return cleaned
+
+
+def _extract_knowledge_text_with_langchain(*, file_name: str, file_bytes: bytes) -> str:
+    try:
+        loaded = load_document_text_with_langchain(file_name=file_name, file_bytes=file_bytes)
+    except (DocumentLoaderUnavailable, DocumentLoaderError):
+        return ""
+    return loaded.text
+
+
+def _extract_knowledge_text_fallback(*, suffix: str, file_bytes: bytes) -> str:
+    text = _decode_knowledge_text_bytes(file_bytes)
+    if suffix in {".html", ".htm"}:
+        text = _strip_knowledge_html(text)
+    return text
+
+
+def _decode_knowledge_text_bytes(file_bytes: bytes) -> str:
+    for encoding in ("utf-8-sig", "utf-8", "gb18030", "cp1252"):
+        try:
+            return file_bytes.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return file_bytes.decode("utf-8", errors="ignore")
+
+
+def _strip_knowledge_html(html: str) -> str:
+    html = re.sub(r"(?is)<(script|style).*?>.*?</\1>", " ", html)
+    html = re.sub(r"(?i)</?(br|p|div|section|article|li|tr|td|th|h[1-6])[^>]*>", "\n", html)
+    return re.sub(r"(?s)<[^>]+>", " ", unescape(html))
+
+
+def _knowledge_text_to_paragraphs(text: str) -> list[str]:
+    text = unescape(text or "")
+    return clean_knowledge_paragraphs(line for line in re.split(r"\n{2,}|\r?\n", text) if line.strip())
 
 
 def normalize_knowledge_text(text: str) -> str:
@@ -163,7 +232,8 @@ def ingest_knowledge_doc(*, db: Session, path: str | Path) -> dict[str, int | st
     source_path = Path(path)
     content = source_path.read_bytes()
     content_hash = hashlib.sha256(content).hexdigest()
-    paragraphs = extract_docx_paragraphs(source_path)
+    suffix = source_path.suffix.lower()
+    paragraphs = extract_knowledge_paragraphs(source_path)
     chunks = chunk_interview_notes(paragraphs, source_file=source_path.name)
     if not chunks:
         raise ValueError("knowledge document produced no chunks")
@@ -175,11 +245,12 @@ def ingest_knowledge_doc(*, db: Session, path: str | Path) -> dict[str, int | st
         content_hash=content_hash,
         chunks=chunks,
         document_metadata={
-            "path": str(source_path),
+            "source_name": source_path.name,
+            "extension": suffix,
             "paragraph_count": len(paragraphs),
             "chunker": "qa_recursive_v2",
             "cleaning": "dedupe_noise_filter_v1",
-            "source_kind": "docx_interview_notes",
+            "source_kind": f"{suffix.lstrip('.')}_interview_notes",
         },
     )
     result["paragraphs"] = len(paragraphs)
@@ -212,7 +283,7 @@ def ingest_markdown_knowledge_doc(
         content_hash=content_hash,
         chunks=chunks,
         document_metadata={
-            "path": str(source_path),
+            "source_name": source_path.name,
             "source_url": source_url,
             "repo_path": repo_path,
             "source_repo": "shining-stars-l/javaup",

@@ -10,10 +10,20 @@ from xml.etree import ElementTree
 from docx import Document
 from pypdf import PdfReader
 
+from app.tools.parsers.resume_document_loader import (
+    DocumentLoaderError,
+    DocumentLoaderUnavailable,
+    load_resume_text_with_langchain,
+)
+
 
 class ResumeParseError(ValueError):
     pass
 
+
+MIN_RESUME_TEXT_CHARS = 12
+TEXT_RESUME_EXTENSIONS = {".txt", ".md", ".markdown"}
+HTML_RESUME_EXTENSIONS = {".html", ".htm"}
 
 KNOWN_SKILLS = [
     "Python",
@@ -34,16 +44,32 @@ KNOWN_SKILLS = [
 
 def extract_resume_text(file_name: str, file_bytes: bytes) -> str:
     suffix = Path(file_name).suffix.lower()
+    if suffix == ".doc":
+        raise ResumeParseError(
+            "Legacy DOC resume parsing is unsupported without local conversion dependencies; "
+            "please upload PDF, DOCX, TXT, MD, or HTML."
+        )
+
+    text = _extract_with_langchain_loader(file_name=file_name, file_bytes=file_bytes)
+    if text:
+        normalized = _normalize_text(text)
+        if len(normalized) >= MIN_RESUME_TEXT_CHARS:
+            return normalized
+
     if suffix == ".pdf":
         text = _extract_pdf_text(file_bytes)
     elif suffix == ".docx":
         text = _extract_docx_text(file_bytes)
+    elif suffix in TEXT_RESUME_EXTENSIONS:
+        text = _decode_text_bytes(file_bytes)
+    elif suffix in HTML_RESUME_EXTENSIONS:
+        text = _strip_html_text(_decode_text_bytes(file_bytes))
     else:
         raise ResumeParseError(f"Unsupported resume file type: {suffix}")
 
     normalized = _normalize_text(text)
-    if not normalized:
-        raise ResumeParseError("Resume text is empty after extraction")
+    if len(normalized) < MIN_RESUME_TEXT_CHARS:
+        raise ResumeParseError("Resume text is too short after extraction")
     return normalized
 
 
@@ -108,6 +134,29 @@ def _extract_docx_text_from_zip(file_bytes: bytes) -> str:
         if node.tag.endswith("}t") and node.text:
             texts.append(node.text)
     return "\n".join(texts)
+
+
+def _extract_with_langchain_loader(*, file_name: str, file_bytes: bytes) -> str:
+    try:
+        loaded = load_resume_text_with_langchain(file_name=file_name, file_bytes=file_bytes)
+    except (DocumentLoaderUnavailable, DocumentLoaderError):
+        return ""
+    return loaded.text
+
+
+def _decode_text_bytes(file_bytes: bytes) -> str:
+    for encoding in ("utf-8-sig", "utf-8", "gb18030", "cp1252"):
+        try:
+            return file_bytes.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return file_bytes.decode("utf-8", errors="ignore")
+
+
+def _strip_html_text(html: str) -> str:
+    html = re.sub(r"(?is)<(script|style).*?>.*?</\1>", " ", html)
+    html = re.sub(r"(?i)</?(br|p|div|section|article|li|tr|td|th|h[1-6])[^>]*>", "\n", html)
+    return re.sub(r"(?s)<[^>]+>", " ", html)
 
 
 def _normalize_text(text: str) -> str:
