@@ -1,11 +1,8 @@
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
-from typing import Any
-
 from app.agents.chat.plan_schema import ALLOWED_CHAT_INTENTS, ALLOWED_CHAT_TOOLS, ChatPlan
 from app.agents.chat.plan_validator import ChatPlanValidator
-from app.agents.runtime import AgentContext, AgentResult, AgentRunner
+from app.agents.runtime import AgentContext, AgentRunner
 from app.agents.skills_registry import tool_manifest_for_scope
 from app.agents.supervisor import SupervisorAgent
 from app.core.providers.base import LLMProvider
@@ -17,13 +14,10 @@ from app.utils.llm_json import LLMJsonError, extract_json_object
 class ChatPlannerAgent:
     agent_name = "chat_planner"
     assistant_type = "ai_assistant"
-
-    async def run(self, *, prompt: str, context: AgentContext, **kwargs: Any) -> AgentResult:
-        content = await context.provider.generate(prompt, **kwargs)
-        return AgentResult.from_context(context=context, agent_name=self.agent_name, content=content)
-
-    async def stream(self, *, prompt: str, context: AgentContext, **kwargs: Any) -> AsyncIterator[str]:
-        yield (await context.provider.generate(prompt, **kwargs))
+    runtime_owned = True
+    runtime_mode = "structured"
+    temperature = 0.0
+    max_tokens = 500
 
 
 class RuleBasedChatPlanner:
@@ -124,7 +118,16 @@ class ChatPlannerService:
                 source="rule_fallback",
                 issues=validation.issues,
             )
-        return validation.plan
+        # Planner 只负责意图和步骤；候选工具集合由服务端规则确定，
+        # 具体是否调用以及参数由统一 Agent Runtime 决定。
+        return ChatPlan(
+            intent=validation.plan.intent,
+            steps=validation.plan.steps,
+            tools=list(seed_plan.tools),
+            confidence=validation.plan.confidence,
+            source=validation.plan.source,
+            issues=validation.plan.issues,
+        )
 
     @staticmethod
     def _history_to_text(history: list[dict]) -> str:
@@ -137,4 +140,3 @@ class ChatPlannerService:
             if content:
                 lines.append(f"{role}: {content[:500]}")
         return "\n".join(lines) or "none"
-

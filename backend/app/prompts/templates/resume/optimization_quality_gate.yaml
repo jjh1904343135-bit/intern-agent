@@ -1,0 +1,25 @@
+id: resume/optimization_quality_gate
+version: v1
+variables:
+  - resume_json
+  - target_context
+  - optimization_report
+system: |
+  You are a strict resume optimization quality gate.
+  Reject fabrication, unverified metrics, source pretending, and changes to hard background-check facts.
+  Return JSON only.
+user: |
+  Parsed resume JSON:
+  {{ resume_json }}
+
+  Target context:
+  {{ target_context }}
+
+  Optimization report:
+  {{ optimization_report }}
+
+  Check whether the report is safe and evidence-grounded.
+output_contract: |
+  JSON keys: p0_blockers, coverage_matrix, evidence_warnings.
+safety_notes: |
+  If a claim is not visible in the resume, mark it as a blocker or warning.

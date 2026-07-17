@@ -60,3 +60,44 @@ def test_module_main_guard_runs_after_helpers_are_defined() -> None:
     source = Path(telegram_tasks.__file__).read_text(encoding="utf-8")
 
     assert source.index("def _csv_set") < source.index('if __name__ == "__main__"')
+
+
+def test_force_proactive_tick_uses_probability_one(monkeypatch) -> None:
+    captured: dict[str, float] = {}
+
+    class FakeClient:
+        def __init__(self, *, token: str):
+            self.token = token
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, traceback):
+            return None
+
+    class FakeSession:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, traceback):
+            return None
+
+    class FakeService:
+        def __init__(self, **kwargs):
+            captured["tick_prob"] = kwargs["tick_prob"]
+
+        async def tick_once(self):
+            return 0
+
+    monkeypatch.setattr(telegram_tasks.settings, "telegram_enabled", True)
+    monkeypatch.setattr(telegram_tasks.settings, "telegram_bot_token", "test-token")
+    monkeypatch.setattr(telegram_tasks.settings, "telegram_notification_tick_seconds", 999)
+    monkeypatch.setattr(telegram_tasks.settings, "proactive_tick_prob", 0.05)
+    monkeypatch.setattr(telegram_tasks, "TelegramBotClient", FakeClient)
+    monkeypatch.setattr(telegram_tasks, "session_local", lambda: FakeSession())
+    monkeypatch.setattr(telegram_tasks, "ProactiveNotificationService", FakeService)
+    monkeypatch.setattr(telegram_tasks, "get_provider", lambda: object())
+
+    telegram_tasks.run_proactive_notifications_once(force=True)
+
+    assert captured["tick_prob"] == 1.0

@@ -119,7 +119,7 @@ class AssistantMemoryMarkdownService:
         return {
             "available": bool(snapshot.get("available")),
             "assistant_type": snapshot.get("assistant_type"),
-            "path": snapshot.get("path"),
+            "path": str(snapshot.get("path") or "").replace("\\", "/") or None,
             "item_count": int(snapshot.get("item_count") or 0),
             "char_count": int(snapshot.get("char_count") or 0),
             "error": snapshot.get("error"),

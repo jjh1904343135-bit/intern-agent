@@ -4,50 +4,17 @@ from typing import Any
 
 from app.agents.skills_registry import RUNTIME_TOOL_DEFINITIONS, ToolRegistry, ToolRunContext
 from app.core.providers.base import LLMProvider
-from app.prompts import PromptRegistry
 from app.repositories.application_repository import ApplicationRepository
 from app.repositories.job_repository import JobRepository
+from app.repositories.resume_optimization_repository import ResumeOptimizationRepository
 from app.repositories.resume_repository import ResumeRepository
 from app.services.application_service import ApplicationService
 from app.services.job_service import JobService, JobServiceError
 from app.services.job_match_explainer import JobMatchExplanationService
 from app.services.knowledge_rag_service import KnowledgeQueryPlannerService, KnowledgeRagService
 from app.services.news_search_service import NewsSearchService
+from app.services.resume_optimization_service import ResumeOptimizationService
 from app.tools.job_discovery import extract_skills
-from app.utils.llm_json import LLMJsonError, extract_json_object
-
-
-class ChatToolArgumentExtractor:
-    """Extract tool arguments with an LLM first, then fall back to deterministic parsing."""
-
-    def __init__(self, *, provider: LLMProvider, enabled: bool = True) -> None:
-        self.provider = provider
-        self.enabled = enabled
-
-    async def extract(self, *, message: str, intent: str, tools: list[str], request_id: str | None = None) -> dict[str, Any]:
-        fallback = rule_tool_args_from_message(message=message, tools=tools)
-        if not self.enabled or self.provider.name.lower() == "mock":
-            return fallback
-        try:
-            rendered = PromptRegistry().render(
-                "chat/tool_args",
-                {
-                    "message": message,
-                    "intent": intent,
-                    "tools": ", ".join(tools) or "none",
-                },
-            )
-            payload = extract_json_object(
-                await self.provider.generate(
-                    f"{rendered.system}\n\n{rendered.user}",
-                    temperature=0.0,
-                    max_tokens=600,
-                    request_id=request_id,
-                )
-            )
-        except (LLMJsonError, Exception):
-            return fallback
-        return merge_tool_args(fallback=fallback, payload=payload, tools=tools)
 
 
 class ChatToolExecutor:
@@ -109,6 +76,23 @@ class ChatToolExecutor:
     def _resume_profile_tool(self, context: ToolRunContext) -> dict[str, Any]:
         args = context.tool_args.get("resume_profile") or {}
         return self.resume_profile(user_id=context.user_id, latest=bool(args.get("latest")))
+
+    def _resume_optimization_report_tool(self, context: ToolRunContext) -> dict[str, Any]:
+        args = context.tool_args.get("resume_optimization_report") or {}
+        repository = ResumeRepository(self.db)
+        resume_id = clean_optional_string(args.get("resume_id"))
+        resume = repository.get_by_id(resume_id=resume_id, user_id=context.user_id) if resume_id else repository.get_default_by_user_id(user_id=context.user_id)
+        if resume is None:
+            return {"available": False, "reason": "resume_not_found"}
+        latest = ResumeOptimizationRepository(self.db).get_latest(
+            user_id=context.user_id,
+            resume_id=str(resume.id),
+            job_id=clean_optional_string(args.get("job_id")),
+            target_role=clean_optional_string(args.get("target_role")),
+        )
+        if latest is None:
+            return {"available": False, "reason": "optimization_not_found", "resume_id": str(resume.id)}
+        return {"available": True, **ResumeOptimizationService._public_payload(latest)}
 
     def _job_search_tool(self, context: ToolRunContext) -> dict[str, Any]:
         return self.job_search(user_id=context.user_id, message=context.message, args=context.tool_args.get("job_search") or {})
@@ -393,44 +377,6 @@ def city_from_message(message: str) -> str | None:
     return None
 
 
-def rule_tool_args_from_message(*, message: str, tools: list[str]) -> dict[str, Any]:
-    args: dict[str, Any] = {}
-    if "job_search" in tools:
-        args["job_search"] = {
-            "keyword": keyword_from_message(message),
-            "city": city_from_message(message),
-            "experience": "intern" if any(token in message.lower() for token in ["实习", "intern"]) else None,
-            "skills": list(extract_skills(message)),
-        }
-    if "knowledge_search" in tools:
-        args["knowledge_search"] = {"query": message}
-    if "news_search" in tools:
-        args["news_search"] = {"query": news_query_from_message(message), "limit": 5}
-    return args
-
-
-def merge_tool_args(*, fallback: dict[str, Any], payload: dict[str, Any], tools: list[str]) -> dict[str, Any]:
-    merged = dict(fallback)
-    allowed = set(tools)
-    if "job_search" in allowed and isinstance(payload.get("job_search"), dict):
-        job_payload = payload["job_search"]
-        merged["job_search"] = {
-            "keyword": clean_optional_string(job_payload.get("keyword")) or (fallback.get("job_search") or {}).get("keyword"),
-            "city": clean_optional_string(job_payload.get("city")) or (fallback.get("job_search") or {}).get("city"),
-            "experience": normalize_experience(job_payload.get("experience")) or (fallback.get("job_search") or {}).get("experience"),
-            "skills": clean_skills(job_payload.get("skills")) or (fallback.get("job_search") or {}).get("skills") or [],
-        }
-    if "knowledge_search" in allowed and isinstance(payload.get("knowledge_search"), dict):
-        query = clean_optional_string(payload["knowledge_search"].get("query"))
-        merged["knowledge_search"] = {"query": query or (fallback.get("knowledge_search") or {}).get("query")}
-    if "news_search" in allowed and isinstance(payload.get("news_search"), dict):
-        query = clean_optional_string(payload["news_search"].get("query"))
-        limit = normalize_limit(payload["news_search"].get("limit"), default=5, maximum=8)
-        merged["news_search"] = {
-            "query": query or (fallback.get("news_search") or {}).get("query"),
-            "limit": limit,
-        }
-    return merged
 
 
 def clean_optional_string(value: Any) -> str | None:

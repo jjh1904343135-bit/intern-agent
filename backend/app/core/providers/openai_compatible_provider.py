@@ -8,6 +8,7 @@ from typing import Any
 import httpx
 
 from app.core.providers.base import LLMProvider
+from app.core.providers.models import AgentMessage, ModelTurn, ToolCall, ToolSpec
 
 
 @dataclass
@@ -100,6 +101,63 @@ class OpenAICompatibleProvider(LLMProvider):
             yield chunk
         if not emitted:
             raise CompatibleProviderError("model returned empty content", error_type="empty_response")
+
+    async def complete(
+        self,
+        messages: list[AgentMessage],
+        *,
+        tools: list[ToolSpec] | None = None,
+        response_schema: dict[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> ModelTurn:
+        del response_schema
+        if not self.configured:
+            raise CompatibleProviderError(f"{self.name} provider is not fully configured", error_type="config")
+        payload: dict[str, Any] = {
+            "model": self._model,
+            "messages": [message.to_provider_dict() for message in messages],
+            "temperature": kwargs.get("temperature", 0.2),
+            "max_tokens": kwargs.get("max_tokens", 512),
+            "stream": False,
+        }
+        if tools:
+            payload["tools"] = [tool.to_provider_dict() for tool in tools]
+            payload["tool_choice"] = "auto"
+        response_json = await self._post_json(payload=payload)
+        choices = response_json.get("choices")
+        if not isinstance(choices, list) or not choices:
+            raise CompatibleProviderError(f"Unsupported response payload: {response_json}", error_type="invalid_payload")
+        choice = choices[0] if isinstance(choices[0], dict) else {}
+        message = choice.get("message") if isinstance(choice.get("message"), dict) else {}
+        calls: list[ToolCall] = []
+        for item in message.get("tool_calls") or []:
+            if not isinstance(item, dict):
+                continue
+            function = item.get("function") if isinstance(item.get("function"), dict) else {}
+            name = str(function.get("name") or "").strip()
+            if not name:
+                continue
+            try:
+                arguments = json.loads(str(function.get("arguments") or "{}"))
+            except json.JSONDecodeError:
+                arguments = {}
+            calls.append(
+                ToolCall(
+                    id=str(item.get("id") or f"call-{len(calls) + 1}"),
+                    name=name,
+                    arguments=arguments if isinstance(arguments, dict) else {},
+                )
+            )
+        content = message.get("content")
+        if isinstance(content, list):
+            content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
+        return ModelTurn(
+            content=content if isinstance(content, str) else "",
+            tool_calls=tuple(calls),
+            finish_reason=str(choice.get("finish_reason") or ("tool_calls" if calls else "stop")),
+            provider=self.name,
+            model=self.model,
+        )
 
     def _build_payload(self, *, prompt: str, stream: bool, **kwargs: Any) -> dict[str, Any]:
         system_prompt = kwargs.get("system_prompt")

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from app.agents.runtime import AgentContext, AgentRunner
 from app.core.providers.base import LLMProvider
 from app.prompts import PromptRegistry
 from app.utils.llm_json import LLMJsonError, extract_json_object
@@ -107,9 +108,15 @@ class ChatComplexityService:
                     "history_text": self._history_to_text(history or []),
                 },
             )
-            prompt = self._join_prompt(rendered.system, rendered.user)
             payload = extract_json_object(
-                await self.provider.generate(prompt, temperature=0.0, max_tokens=300, request_id=request_id)
+                await AgentRunner().complete_text(
+                    agent_name="chat_complexity_classifier",
+                    context=AgentContext(provider=self.provider, request_id=request_id or "chat-complexity", assistant_type="ai_assistant"),
+                    prompt=rendered.user,
+                    system_prompt=rendered.system,
+                    temperature=0.0,
+                    max_tokens=300,
+                )
             )
         except (LLMJsonError, Exception) as exc:
             return self._fallback(message, reason=f"llm_unavailable:{exc.__class__.__name__}")

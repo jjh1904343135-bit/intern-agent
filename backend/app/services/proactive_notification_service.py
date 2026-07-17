@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import random
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
@@ -13,15 +14,22 @@ from app.agents.notification import NotificationDeciderAgent
 from app.agents.runtime import AgentContext, AgentRunner
 from app.core.providers.base import LLMProvider
 from app.prompts import PromptRegistry
+from app.repositories.assistant_memory_repository import AssistantMemoryRepository
 from app.repositories.application_repository import ApplicationRepository
+from app.repositories.agent_run_repository import SqlAgentRunRecorder
 from app.repositories.job_repository import JobRepository
 from app.repositories.notification_repository import NotificationEventRepository, TelegramAccountRepository
 from app.repositories.resume_repository import ResumeRepository
+from app.repositories.scheduled_task_repository import ScheduledTaskRepository
 from app.services.news_search_service import NewsSearchService
 from app.services.reflection_service import ReflectionService
 from app.services.telegram_client import TelegramBotClient
 
+logger = logging.getLogger(__name__)
+
 REMINDER_WORD = "\u63d0\u9192"
+PROACTIVE_NEWS_QUERY = "AI Agent 大模型 RAG 工程化 最新动态"
+NEWS_RELEVANCE_KEYWORDS = ("ai", "agent", "llm", "rag", "大模型", "智能体", "求职", "面试", "工程化")
 
 
 @dataclass(frozen=True)
@@ -125,8 +133,9 @@ class ProactiveTurnPipeline:
 
 
 class ProactiveNotificationDecider:
-    def __init__(self, *, provider: LLMProvider, timezone_name: str):
+    def __init__(self, *, provider: LLMProvider, timezone_name: str, db: Session | None = None):
         self.provider = provider
+        self.db = db
         self.timezone_name = timezone_name
         self.timezone = _resolve_timezone(timezone_name)
 
@@ -145,7 +154,11 @@ class ProactiveNotificationDecider:
             user_context=user_context,
         )
         agent = NotificationDeciderAgent()
-        context = AgentContext(provider=self.provider, request_id=f"notification:{candidate.event_key}", assistant_type=agent.assistant_type)
+        run_key = f"notification:{candidate.event_key}:{int(now.timestamp())}"
+        metadata: dict[str, Any] = {"workflow": "notification", "user_id": candidate.user_id, "run_key": run_key}
+        if self.db is not None:
+            metadata["run_recorder"] = SqlAgentRunRecorder(self.db, safe_metadata={"event_type": candidate.event_type})
+        context = AgentContext(provider=self.provider, request_id=run_key, assistant_type=agent.assistant_type, metadata=metadata)
         result = await AgentRunner().run(agent, prompt=prompt, context=context)
         try:
             payload = json.loads(_extract_json_object(result.content))
@@ -220,7 +233,7 @@ class ProactiveNotificationService:
         self.db = db
         self.bot_client = bot_client
         self.provider = provider
-        self.decider = ProactiveNotificationDecider(provider=provider, timezone_name=timezone_name)
+        self.decider = ProactiveNotificationDecider(provider=provider, timezone_name=timezone_name, db=db)
         self.gate = ProactiveRuleGate(
             quiet_start_hour=quiet_start_hour,
             quiet_end_hour=quiet_end_hour,
@@ -230,6 +243,7 @@ class ProactiveNotificationService:
         self.timezone = _resolve_timezone(timezone_name)
         self.allowed_chat_ids = allowed_chat_ids or set()
         self.pipeline = ProactiveTurnPipeline(daily_max=daily_limit, tick_prob=tick_prob, min_energy=min_energy)
+        self.reflection_service = ReflectionService(provider=provider, db=db)
         self.enable_job_discovery = enable_job_discovery
         self.enable_news_discovery = enable_news_discovery
 
@@ -240,7 +254,8 @@ class ProactiveNotificationService:
         for account in TelegramAccountRepository(self.db).list_enabled(limit=limit):
             if self.allowed_chat_ids and not _account_allowed(account, self.allowed_chat_ids):
                 continue
-            candidates = self._build_candidates(user_id=str(account.user_id), now=now)
+            user_context = self.build_user_context(user_id=str(account.user_id), account=account)
+            candidates = self._build_candidates_compat(user_id=str(account.user_id), now=now, user_context=user_context)
             sent_today_count = event_repository.count_sent_today(user_id=str(account.user_id), channel="telegram", now=now)
             pipeline_result = self.pipeline.run(
                 energy=estimate_energy(candidates=candidates, account=account, now=now),
@@ -248,6 +263,17 @@ class ProactiveNotificationService:
                 candidates=candidates,
             )
             if not pipeline_result.allowed:
+                for candidate in candidates:
+                    candidate = with_candidate_evidence(
+                        candidate,
+                        {
+                            "energy": pipeline_result.energy,
+                            "gate_reason": pipeline_result.reason,
+                            "candidate_score": candidate_score(candidate),
+                        },
+                    )
+                    if event_repository.should_record_skip(candidate=candidate, channel="telegram", reason=pipeline_result.reason, now=now):
+                        event_repository.record_skip(candidate=candidate, channel="telegram", reason=pipeline_result.reason, now=now)
                 continue
             for candidate in pipeline_result.candidates:
                 candidate = with_candidate_evidence(
@@ -283,45 +309,47 @@ class ProactiveNotificationService:
                     candidate=candidate,
                     now=now,
                     recent_pushes=event_repository.recent_sent(user_id=str(account.user_id), channel="telegram", limit=5),
-                    user_context={},
+                    user_context=user_context,
                 )
                 if decision.decision != "send":
                     if event_repository.should_record_skip(candidate=candidate, channel="telegram", reason=decision.reason, now=now):
                         event_repository.record_skip(candidate=candidate, channel="telegram", reason=decision.reason, now=now, decision=decision.raw)
                     continue
-                reflection = await ReflectionService(provider=self.provider).review_or_degrade(
-                    channel="notification",
-                    user_request=candidate.title,
-                    candidate=decision.message,
-                    agent_run_id=f"notification:{candidate.event_key}",
-                    tool_context={
-                        "tool_args": {
-                            "event_key": candidate.event_key,
-                            "event_type": candidate.event_type,
-                            "severity": candidate.severity,
-                            "evidence": candidate.evidence,
-                            "message_hint": candidate.message_hint,
-                        }
-                    },
-                    metadata={
-                        "channel": "telegram",
-                        "decision_reason": decision.reason,
-                        "priority": decision.priority,
-                    },
-                )
-                if reflection.status == "blocked_or_degraded":
-                    payload = {**decision.raw, "reflection": reflection.metadata}
-                    if event_repository.should_record_skip(candidate=candidate, channel="telegram", reason="reflection_blocked", now=now):
-                        event_repository.record_skip(candidate=candidate, channel="telegram", reason="reflection_blocked", now=now, decision=payload)
-                    continue
-                decision = replace(
-                    decision,
-                    message=reflection.content,
-                    raw={**decision.raw, "reflection": reflection.metadata},
-                )
+                if isinstance(self.provider, LLMProvider):
+                    reflection = await self.reflection_service.review_or_degrade(
+                        channel="notification",
+                        user_request=candidate.title,
+                        candidate=decision.message,
+                        agent_run_id=f"notification:{candidate.event_key}",
+                        tool_context={
+                            "tool_args": {
+                                "event_key": candidate.event_key,
+                                "event_type": candidate.event_type,
+                                "severity": candidate.severity,
+                                "evidence": candidate.evidence,
+                                "message_hint": candidate.message_hint,
+                            }
+                        },
+                        metadata={
+                            "channel": "telegram",
+                            "decision_reason": decision.reason,
+                            "priority": decision.priority,
+                        },
+                    )
+                    if reflection.status == "blocked_or_degraded":
+                        payload = {**decision.raw, "reflection": reflection.metadata}
+                        if event_repository.should_record_skip(candidate=candidate, channel="telegram", reason="reflection_blocked", now=now):
+                            event_repository.record_skip(candidate=candidate, channel="telegram", reason="reflection_blocked", now=now, decision=payload)
+                        continue
+                    decision = replace(
+                        decision,
+                        message=reflection.content,
+                        raw={**decision.raw, "reflection": reflection.metadata},
+                    )
                 result = self.bot_client.send_message(chat_id=str(account.chat_id), text=decision.message)
                 if result.ok:
                     event_repository.record_sent(candidate=candidate, channel="telegram", decision=decision, now=now)
+                    self._record_proactive_inbox(candidate=candidate, decision=decision)
                     sent_count += 1
                 else:
                     event_repository.record_failed(
@@ -333,7 +361,80 @@ class ProactiveNotificationService:
                     )
         return sent_count
 
-    def _build_candidates(self, *, user_id: str, now: datetime) -> list[ProactiveCandidate]:
+    def build_user_context(self, *, user_id: str, account: Any) -> dict[str, Any]:
+        try:
+            latest_resume = ResumeRepository(self.db).get_latest_by_user_id(user_id=user_id)
+        except Exception as exc:
+            logger.debug("Failed to load resume context for proactive notification: %s", exc)
+            latest_resume = None
+        resume_context = _resume_context(latest_resume)
+        try:
+            memories = AssistantMemoryRepository(self.db).list_active(user_id=user_id, assistant_type="ai_assistant", limit=20)
+        except Exception as exc:
+            logger.debug("Failed to load memory context for proactive notification: %s", exc)
+            memories = []
+        preferences = _preferences_from_memories(memories)
+        if resume_context.get("skills"):
+            preferences["skills"] = list(dict.fromkeys([*preferences.get("skills", []), *resume_context["skills"]]))[:12]
+
+        try:
+            application_repository = ApplicationRepository(self.db)
+            applications = application_repository.list_by_statuses(
+                statuses=["saved", "opened", "applied_manual", "waiting_feedback"],
+                user_id=user_id,
+                limit=20,
+            )
+        except Exception as exc:
+            logger.debug("Failed to load application context for proactive notification: %s", exc)
+            applications = []
+        job_ids = [str(item.job_id) for item in applications]
+        try:
+            jobs = JobRepository(self.db).get_by_ids(job_ids) if job_ids else []
+        except Exception as exc:
+            logger.debug("Failed to load job context for proactive notification: %s", exc)
+            jobs = []
+        jobs_by_id = {str(job.id): job for job in jobs}
+        recent_jobs = []
+        waiting_feedback_count = 0
+        for application in applications[:5]:
+            status = str(getattr(application, "status", "") or "")
+            if status == "waiting_feedback":
+                waiting_feedback_count += 1
+            job = jobs_by_id.get(str(getattr(application, "job_id", "") or ""))
+            if job is not None:
+                recent_jobs.append(
+                    {
+                        "company": str(getattr(job, "company", "") or "")[:60],
+                        "title": str(getattr(job, "title", "") or "")[:80],
+                        "status": status,
+                    }
+                )
+
+        return {
+            "resume": resume_context,
+            "preferences": preferences,
+            "applications": {
+                "active_count": len(applications),
+                "waiting_feedback_count": waiting_feedback_count,
+                "recent_jobs": recent_jobs,
+            },
+            "telegram": {
+                "timezone": self.timezone.key if hasattr(self.timezone, "key") else "Asia/Shanghai",
+                "last_seen_at": _iso_datetime(getattr(account, "last_seen_at", None)),
+                "username": str(getattr(account, "username", "") or "").lstrip("@")[:80] or None,
+            },
+        }
+
+    def _build_candidates_compat(self, *, user_id: str, now: datetime, user_context: dict[str, Any]) -> list[ProactiveCandidate]:
+        try:
+            return self._build_candidates(user_id=user_id, now=now, user_context=user_context)
+        except TypeError as exc:
+            if "user_context" not in str(exc):
+                raise
+            return self._build_candidates(user_id=user_id, now=now)
+
+    def _build_candidates(self, *, user_id: str, now: datetime, user_context: dict[str, Any] | None = None) -> list[ProactiveCandidate]:
+        user_context = user_context or {}
         application_repository = ApplicationRepository(self.db)
         applications = application_repository.list_by_statuses(
             statuses=["saved", "opened", "applied_manual", "waiting_feedback"],
@@ -352,16 +453,18 @@ class ProactiveNotificationService:
             resume_candidate = build_resume_status_candidate(resume=latest_resume)
             if resume_candidate is not None:
                 candidates.append(resume_candidate)
-        if self.enable_job_discovery:
+        if self.enable_job_discovery and _has_job_push_profile(user_context):
             job_repository = JobRepository(self.db)
             if hasattr(job_repository, "list_active_jobs"):
                 for job in job_repository.list_active_jobs(keyword=None)[:8]:
+                    if not _job_matches_user_context(job=job, user_context=user_context):
+                        continue
                     candidate = build_new_job_candidate(user_id=user_id, job=job, now=now)
                     if candidate is not None:
                         candidates.append(candidate)
         if self.enable_news_discovery:
             try:
-                news_payload = NewsSearchService().search(query="AI Agent 大模型 互联网 技术 新闻", limit=5)
+                news_payload = NewsSearchService().search(query=PROACTIVE_NEWS_QUERY, limit=5)
             except Exception:
                 news_payload = {"items": []}
             for item in news_payload.get("items") or []:
@@ -369,6 +472,28 @@ class ProactiveNotificationService:
                 if candidate is not None:
                     candidates.append(candidate)
         return candidates
+
+    def _record_proactive_inbox(self, *, candidate: ProactiveCandidate, decision: ProactiveDecision) -> None:
+        try:
+            ScheduledTaskRepository(self.db).record_inbox(
+                user_id=candidate.user_id,
+                task_id=None,
+                task_run_id=None,
+                title=candidate.title[:160],
+                content=decision.message,
+                status="unread",
+                source_channel="proactive_notification",
+                inbox_metadata={
+                    "event_key": candidate.event_key,
+                    "event_type": candidate.event_type,
+                    "channel": "telegram",
+                    "decision_reason": decision.reason,
+                    "priority": decision.priority,
+                    "source_kind": candidate.evidence.get("source_kind"),
+                },
+            )
+        except Exception as exc:
+            logger.warning("Failed to record proactive notification inbox item: %s", exc)
 
 
 def build_application_followup_candidates(
@@ -418,6 +543,108 @@ def build_application_followup_candidates(
             )
         )
     return candidates
+
+
+def _resume_context(resume: Any | None) -> dict[str, Any]:
+    if resume is None:
+        return {"available": False}
+    parsed = getattr(resume, "parsed_content", None) if isinstance(getattr(resume, "parsed_content", None), dict) else {}
+    score_report = getattr(resume, "score_report", None) if isinstance(getattr(resume, "score_report", None), dict) else {}
+    return {
+        "available": True,
+        "parse_status": str(getattr(resume, "parse_status", "") or ""),
+        "score": score_report.get("overall_score"),
+        "skills": [str(item)[:40] for item in list(parsed.get("skills") or [])[:8]],
+        "risks": [str(item)[:120] for item in list(score_report.get("risks") or [])[:3]],
+    }
+
+
+def _preferences_from_memories(memories: list[dict[str, Any]]) -> dict[str, list[str]]:
+    preferences: dict[str, list[str]] = {
+        "target_roles": [],
+        "target_cities": [],
+        "preferred_companies": [],
+        "learning_topics": [],
+        "skills": [],
+    }
+    for memory in memories:
+        key = str(memory.get("key") or "").lower()
+        summary = str(memory.get("summary") or "").strip()
+        value = memory.get("value") if isinstance(memory.get("value"), dict) else {}
+        if "role" in key or "position" in key or "岗位" in summary:
+            _extend_unique(preferences["target_roles"], _memory_strings(value, "role", "roles", "target_role", "target_roles") or [summary])
+        if "city" in key or "城市" in summary:
+            _extend_unique(preferences["target_cities"], _memory_strings(value, "city", "cities", "target_city", "target_cities") or [summary])
+        if "company" in key or "公司" in summary:
+            _extend_unique(preferences["preferred_companies"], _memory_strings(value, "company", "companies", "preferred_company", "preferred_companies") or [summary])
+        if "learning" in key or "focus" in key or "学习" in summary:
+            _extend_unique(preferences["learning_topics"], _memory_strings(value, "topic", "topics", "learning_focus") or [summary])
+        if "skill" in key or "技能" in summary:
+            _extend_unique(preferences["skills"], _memory_strings(value, "skill", "skills") or [summary])
+    return {key: values[:8] for key, values in preferences.items()}
+
+
+def _memory_strings(value: dict[str, Any], *keys: str) -> list[str]:
+    result: list[str] = []
+    for key in keys:
+        raw = value.get(key)
+        if isinstance(raw, list):
+            result.extend(str(item).strip() for item in raw if str(item).strip())
+        elif raw:
+            result.append(str(raw).strip())
+    return result
+
+
+def _extend_unique(target: list[str], values: list[str]) -> None:
+    for value in values:
+        text = str(value or "").strip()
+        if text and text not in target:
+            target.append(text[:80])
+
+
+def _has_job_push_profile(user_context: dict[str, Any]) -> bool:
+    preferences = user_context.get("preferences") if isinstance(user_context.get("preferences"), dict) else {}
+    return any(
+        preferences.get(key)
+        for key in ("target_roles", "target_cities", "preferred_companies", "skills", "learning_topics")
+    )
+
+
+def _job_matches_user_context(*, job: Any, user_context: dict[str, Any]) -> bool:
+    preferences = user_context.get("preferences") if isinstance(user_context.get("preferences"), dict) else {}
+    company = str(getattr(job, "company", "") or "")
+    title = str(getattr(job, "title", "") or "")
+    city = str(getattr(job, "city", "") or "")
+    parsed = getattr(job, "jd_parsed", None) if isinstance(getattr(job, "jd_parsed", None), dict) else {}
+    skills = " ".join(str(item) for item in parsed.get("skills") or [])
+    text = " ".join([company, title, city, skills]).lower()
+
+    cities = [str(item).lower() for item in preferences.get("target_cities") or []]
+    if cities and not any(city_text and city_text in city.lower() for city_text in cities):
+        return False
+
+    companies = [str(item).lower() for item in preferences.get("preferred_companies") or []]
+    if companies and not any(company_text and company_text in company.lower() for company_text in companies):
+        return False
+
+    role_terms = [str(item).lower() for item in preferences.get("target_roles") or []]
+    skill_terms = [str(item).lower() for item in preferences.get("skills") or []]
+    learning_terms = [str(item).lower() for item in preferences.get("learning_topics") or []]
+    terms = [term for term in [*role_terms, *skill_terms, *learning_terms] if term]
+    if terms and not any(_term_overlaps(term, text) for term in terms):
+        return False
+    return True
+
+
+def _term_overlaps(term: str, text: str) -> bool:
+    if term in text:
+        return True
+    parts = [part for part in term.replace("/", " ").replace("-", " ").split() if len(part) >= 2]
+    return any(part in text for part in parts)
+
+
+def _iso_datetime(value: Any) -> str | None:
+    return value.isoformat() if isinstance(value, datetime) else None
 
 
 def build_resume_status_candidate(*, resume: Any) -> ProactiveCandidate | None:
@@ -498,7 +725,8 @@ def build_news_candidate(*, user_id: str, item: dict[str, Any], now: datetime) -
     event_key = str(item.get("event_key") or "").strip()
     title = str(item.get("title") or "").strip()
     url = str(item.get("url") or "").strip()
-    if not event_key or not title or not url:
+    summary = str(item.get("summary") or "").strip()
+    if not event_key or not title or not url or not _news_item_is_relevant(title=title, summary=summary):
         return None
     return ProactiveCandidate(
         user_id=user_id,
@@ -509,7 +737,7 @@ def build_news_candidate(*, user_id: str, item: dict[str, Any], now: datetime) -
         severity="low",
         evidence={
             "title": title,
-            "summary": str(item.get("summary") or "")[:500],
+            "summary": summary[:500],
             "source": item.get("source"),
             "source_url": url,
             "source_kind": item.get("source_kind") or "web_news_candidate",
@@ -517,6 +745,11 @@ def build_news_candidate(*, user_id: str, item: dict[str, Any], now: datetime) -
         },
         message_hint="Only send if this is highly useful for AI/job-search learning. Use short Chinese, no Markdown, and one action question.",
     )
+
+
+def _news_item_is_relevant(*, title: str, summary: str) -> bool:
+    text = f"{title} {summary}".lower()
+    return any(keyword.lower() in text for keyword in NEWS_RELEVANCE_KEYWORDS)
 
 
 def rank_candidates(candidates: list[ProactiveCandidate]) -> list[ProactiveCandidate]:

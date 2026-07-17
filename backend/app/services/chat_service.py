@@ -1,7 +1,6 @@
 ﻿from __future__ import annotations
 
 import asyncio
-import inspect
 import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -13,20 +12,21 @@ from app.agents.chat import ChatAssistantAgent
 from app.agents.chat.complexity import AGENTIC_TASK, ChatComplexityService
 from app.agents.chat.context_budget import ChatContextBudget, context_compression_metadata, maybe_compress_context
 from app.agents.chat.planner import ChatPlannerService
-from app.agents.runtime import AgentContext, AgentLifecycleRecorder, AgentRunner
-from app.agents.supervisor import SupervisorAgent, SupervisorTurn
-from app.core.providers.claude_provider import ClaudeProviderError
+from app.agents.runtime import AgentContext, AgentLifecycleRecorder, AgentMessage, AgentPolicy, AgentRunner
+from app.agents.skills_registry import tool_specs_for_names
+from app.agents.supervisor import ChatPromptBuilder, SupervisorTurn
 from app.core.providers.factory import get_provider
 from app.core.settings import settings
 from app.repositories.assistant_memory_repository import AssistantMemoryRepository
 from app.repositories.chat_session_repository import ChatSessionRepository
+from app.repositories.agent_run_repository import SqlAgentRunRecorder
 from app.repositories.scheduled_task_repository import ScheduledTaskRepository
 from app.prompts import PromptRegistry
 from app.services.ai_assistant_file_memory import AIMemoryFileService
 from app.services.assistant_memory_command_service import AssistantMemoryCommandService
 from app.services.assistant_memory_markdown_service import AssistantMemoryMarkdownService
 from app.services.chat_output_format import format_assistant_plain_text
-from app.services.chat_tool_service import ChatToolArgumentExtractor, ChatToolExecutor, city_from_message, keyword_from_message
+from app.services.chat_tool_service import ChatToolExecutor, city_from_message, keyword_from_message
 from app.services.citation_protocol import build_citation_protocol, normalize_knowledge_citations
 from app.services.reflection_service import ReflectionService
 from app.services.scheduled_task_service import ScheduledTaskChatResult, ScheduledTaskService
@@ -57,9 +57,9 @@ class ChatServiceError(Exception):
 class ChatService:
     """把一次用户消息编排成可追踪、可持久化的 AI 助手回合。"""
 
-    def __init__(self, chat_repository: ChatSessionRepository, supervisor: SupervisorAgent | None = None):
+    def __init__(self, chat_repository: ChatSessionRepository, prompt_builder: ChatPromptBuilder | None = None):
         self.chat_repository = chat_repository
-        self.supervisor = supervisor or SupervisorAgent()
+        self.prompt_builder = prompt_builder or ChatPromptBuilder()
 
     # 一次用户消息从这里进入 AI 助手主链路：建上下文、判复杂度、选工具、调模型、写会话。
     async def stream_events(
@@ -124,7 +124,7 @@ class ChatService:
                 ):
                     yield event
                 return
-        # 轻量问题直接回答；求职任务、技术问题、岗位搜索等进入 Supervisor + 工具链路。
+        # 轻量问题直接回答；求职任务、技术问题、岗位搜索等进入规划与工具链路。
         complexity_decision = await ChatComplexityService(provider=provider).classify(
             effective_message,
             history=history,
@@ -142,7 +142,7 @@ class ChatService:
                 enabled=settings.chat_llm_planner_enabled,
                 max_tokens=settings.chat_llm_planner_max_tokens,
             ).plan(message=effective_message, history=history, request_id=request_id)
-            base_turn = self.supervisor.render_turn(
+            base_turn = self.prompt_builder.render_turn(
                 message=effective_message,
                 history=history,
                 tool_context={},
@@ -185,7 +185,7 @@ class ChatService:
                 "interrupted": False,
                 "assistant_type": AI_ASSISTANT_TYPE,
                 "agent_name": assistant_agent.agent_name,
-                "agent_chain": [self.supervisor.agent_name, assistant_agent.agent_name],
+                "agent_chain": self._actual_agent_chain(base_turn=base_turn, assistant_name=assistant_agent.agent_name),
                 "request_id": request_id,
                 "agent_run_id": agent_run_id,
                 "eval_tags": build_eval_tags(assistant_type=AI_ASSISTANT_TYPE, intent=base_turn.intent, tools=base_turn.tools),
@@ -206,31 +206,7 @@ class ChatService:
             },
         )
 
-        tool_args = (
-            await ChatToolArgumentExtractor(provider=provider).extract(
-                message=effective_message,
-                intent=base_turn.intent,
-                tools=base_turn.tools,
-                request_id=request_id,
-            )
-            if complexity == AGENTIC_TASK
-            else {}
-        )
-        if complexity == AGENTIC_TASK:
-            maybe_tool_context = self._run_tools(
-                user_id=user_id,
-                intent=base_turn.intent,
-                message=effective_message,
-                tools=base_turn.tools,
-                tool_args=tool_args,
-                provider=provider,
-                request_id=request_id,
-            )
-            tool_context = await maybe_tool_context if inspect.isawaitable(maybe_tool_context) else maybe_tool_context
-        else:
-            tool_context = {}
-        if tool_args:
-            tool_context["tool_args"] = tool_args
+        tool_context: dict[str, Any] = {}
         tool_context["assistant_memory"] = memory_context
         tool_context["assistant_file_memory"] = {"content": file_memory_context.get("summary_text", "")}
         if complexity == AGENTIC_TASK and (memory_snapshot_content := self._load_assistant_memory_snapshot_content(user_id=user_id)):
@@ -253,8 +229,8 @@ class ChatService:
             file_memory_context = compression["file_memory_context"]
             tool_context["assistant_file_memory"] = {"content": file_memory_context.get("summary_text", "")}
 
-        if complexity == AGENTIC_TASK:
-            turn = self.supervisor.render_turn(
+        turn = (
+            self.prompt_builder.render_turn(
                 message=effective_message,
                 history=history,
                 tool_context=tool_context,
@@ -265,8 +241,9 @@ class ChatService:
                 planner_confidence=base_turn.planner_confidence,
                 planner_issues=base_turn.planner_issues,
             )
-        else:
-            turn = self._simple_turn(message=effective_message, history=history, file_memory_context=file_memory_context)
+            if complexity == AGENTIC_TASK
+            else self._simple_turn(message=effective_message, history=history, file_memory_context=file_memory_context)
+        )
         lifecycle.complete(
             "PromptRender",
             prompt_chars=len(turn.prompt),
@@ -274,40 +251,86 @@ class ChatService:
             tool_count=len([name for name in turn.tools if tool_context.get(name)]),
             context_compression=context_compression,
         )
-        lifecycle.complete("Reasoner", provider=provider.name, model=provider.model, runtime="custom")
+        lifecycle.complete("Reasoner", provider=provider.name, model=provider.model, runtime="unified")
         status = "ready"
         source = provider.name
         issues: list[str] = []
-        raw_parts: list[str] = []
         emitted_text = ""
         first_token_latency_ms: int | None = None
         delta_count = 0
 
-        runtime_metadata_patch: dict[str, Any] = {"agent_runtime": "custom", "context_compression": context_compression}
+        runtime_metadata_patch: dict[str, Any] = {"agent_runtime": "unified", "context_compression": context_compression}
         if complexity_decision.source:
             runtime_metadata_patch["complexity_source"] = complexity_decision.source
             runtime_metadata_patch["complexity_confidence"] = complexity_decision.confidence
         if complexity_decision.fallback_reason:
             runtime_metadata_patch["complexity_fallback_reason"] = complexity_decision.fallback_reason
-        if tool_args:
-            runtime_metadata_patch["tool_args_summary"] = self._tool_args_summary(tool_args)
-
         try:
-            agent_context = AgentContext(provider=provider, request_id=request_id, assistant_type=AI_ASSISTANT_TYPE)
-            async for content_delta in AgentRunner().stream(
-                assistant_agent,
-                prompt=turn.prompt,
+            executor = ChatToolExecutor(db=self.chat_repository.db)
+            agent_context = AgentContext(
+                provider=provider,
+                request_id=request_id,
+                assistant_type=AI_ASSISTANT_TYPE,
+                metadata={
+                    "workflow": "chat",
+                    "user_id": user_id,
+                    "run_key": agent_run_id,
+                    "run_recorder": SqlAgentRunRecorder(
+                        self.chat_repository.db,
+                        safe_metadata={"intent": turn.intent, "complexity": complexity},
+                    ),
+                },
+            )
+
+            async def execute_tool(call):
+                result = await executor.run_async(
+                    user_id=user_id,
+                    intent=turn.intent,
+                    message=effective_message,
+                    tools=[call.name],
+                    tool_args={call.name: call.arguments},
+                    provider=provider,
+                    request_id=request_id,
+                )
+                return result.get(call.name) or {"available": False, "reason": "tool_returned_no_result"}
+
+            run_result = await AgentRunner().execute(
+                agent_name=assistant_agent.agent_name,
                 context=agent_context,
-                system_prompt=turn.system_prompt,
+                messages=[AgentMessage(role="system", content=turn.system_prompt), AgentMessage(role="user", content=turn.prompt)],
+                tools=tool_specs_for_names(turn.tools) if complexity == AGENTIC_TASK else [],
+                tool_executor=execute_tool if complexity == AGENTIC_TASK else None,
+                policy=AgentPolicy(
+                    mode="autonomous" if complexity == AGENTIC_TASK else "structured",
+                    max_model_rounds=settings.agent_max_model_rounds,
+                    max_tool_calls=settings.agent_max_tool_calls,
+                    tool_timeout_seconds=settings.agent_tool_timeout_seconds,
+                    tool_result_char_limit=settings.agent_tool_result_char_limit,
+                ),
                 temperature=0.2,
                 max_tokens=700,
-            ):
-                if not content_delta:
-                    continue
-                raw_parts.append(content_delta)
-            final_text = format_assistant_plain_text("".join(raw_parts))
+            )
+            tool_context.update(run_result.tool_results)
+            runtime_metadata_patch["agent_steps"] = [
+                {
+                    "sequence": step.sequence,
+                    "component": step.component,
+                    "kind": step.kind,
+                    "status": step.status,
+                    "tool_name": step.tool_name,
+                    "error_code": step.error_code,
+                }
+                for step in run_result.steps
+            ]
+            runtime_metadata_patch["agent_finish_reason"] = run_result.finish_reason
+            issues.extend(run_result.issues)
+            final_text = format_assistant_plain_text(run_result.content)
             if not final_text.strip():
-                raise ClaudeProviderError("model returned empty content", error_type="empty_response")
+                final_text = format_assistant_plain_text(
+                    self.prompt_builder.fallback_text(message=effective_message, tool_context=tool_context, error=run_result.finish_reason)
+                )
+                source = "fallback_rule"
+                status = "fallback"
         except asyncio.CancelledError:
             partial_text = emitted_text
             self._complete_missing_reasoning_phases(lifecycle=lifecycle, turn=turn, tool_context=tool_context, provider=provider)
@@ -331,7 +354,7 @@ class ChatService:
                 agent_run_id=agent_run_id,
                 agent_pipeline=lifecycle.summary(),
                 agent_name=assistant_agent.agent_name,
-                agent_chain=[self.supervisor.agent_name, assistant_agent.agent_name],
+                agent_chain=self._actual_agent_chain(base_turn=base_turn, assistant_name=assistant_agent.agent_name),
                 complexity=complexity,
                 file_memory_context=file_memory_context,
                 consolidation_summary={"compacted": False, "reason": "interrupted"},
@@ -345,20 +368,22 @@ class ChatService:
                     user_message=effective_message,
                     assistant_message=partial_text,
                     assistant_full_content=self._combined_continue_content(previous_assistant_content, partial_text) if action == "continue" else partial_text,
-                    last_agent=turn.agent_name,
-                    agent_states={turn.agent_name: "interrupted", "intent": turn.intent, "tools": turn.tools},
+                    last_agent=assistant_agent.agent_name,
+                    agent_states={assistant_agent.agent_name: "interrupted", "intent": turn.intent, "tools": turn.tools},
                     user_message_id=user_message_id,
                     assistant_message_id=assistant_message_id,
                     metadata=metadata,
                 )
             raise
-        except ClaudeProviderError as exc:
-            final_text = format_assistant_plain_text(self.supervisor.fallback_text(message=effective_message, tool_context=tool_context, error=exc.message))
+        except Exception as exc:
+            if self.chat_repository.db is not None:
+                self.chat_repository.db.rollback()
+            final_text = format_assistant_plain_text(self.prompt_builder.fallback_text(message=effective_message, tool_context=tool_context, error=str(exc)))
             source = "fallback_rule"
             status = "fallback"
-            issues.append(exc.message)
+            issues.append(type(exc).__name__)
 
-        reflection = await ReflectionService(provider=provider).review_or_degrade(
+        reflection = await ReflectionService(provider=provider, db=self.chat_repository.db).review_or_degrade(
             channel="rag" if tool_context.get("knowledge_search") else "chat",
             user_request=effective_message,
             candidate=final_text,
@@ -435,7 +460,7 @@ class ChatService:
             agent_run_id=agent_run_id,
             agent_pipeline=lifecycle.summary(),
             agent_name=assistant_agent.agent_name,
-            agent_chain=[self.supervisor.agent_name, assistant_agent.agent_name],
+            agent_chain=self._actual_agent_chain(base_turn=base_turn, assistant_name=assistant_agent.agent_name),
             complexity=complexity,
             file_memory_context=file_memory_context,
             consolidation_summary=memory_updates.get("consolidation") or {},
@@ -449,8 +474,8 @@ class ChatService:
             user_message=effective_message,
             assistant_message=final_text,
             assistant_full_content=assistant_full_content,
-            last_agent=turn.agent_name,
-            agent_states={turn.agent_name: status, "intent": turn.intent, "tools": turn.tools},
+            last_agent=assistant_agent.agent_name,
+            agent_states={assistant_agent.agent_name: status, "intent": turn.intent, "tools": turn.tools},
             user_message_id=user_message_id,
             assistant_message_id=assistant_message_id,
             metadata=metadata,
@@ -512,7 +537,7 @@ class ChatService:
             message_id=message_id,
             metadata={**metadata, "status": "running"},
         )
-        reflection = await ReflectionService(provider=provider).review_or_degrade(
+        reflection = await ReflectionService(provider=provider, db=self.chat_repository.db).review_or_degrade(
             channel="chat",
             user_request=f"memory command: {result.command}",
             candidate=result.reply,
@@ -566,12 +591,12 @@ class ChatService:
             "chat/simple_answer",
             {
                 "message": message,
-                "history_text": self.supervisor._history_to_text(history),
+                "history_text": self.prompt_builder._history_to_text(history),
                 "memory_text": str(file_memory_context.get("summary_text") or "")[:1600],
             },
         )
         return SupervisorTurn(
-            agent_name=self.supervisor.agent_name,
+            agent_name=self.prompt_builder.agent_name,
             intent="simple_answer",
             focus="simple_answer",
             steps=["direct_answer"],
@@ -647,7 +672,7 @@ class ChatService:
             metadata={**base_metadata, "first_token_latency_ms": None, "delta_count": 0},
         )
         full_text = format_assistant_plain_text(result.reply or "定时任务已处理。")
-        reflection = await ReflectionService(provider=provider).review_or_degrade(
+        reflection = await ReflectionService(provider=provider, db=self.chat_repository.db).review_or_degrade(
             channel="scheduled_task",
             user_request=user_message,
             candidate=full_text,
@@ -967,6 +992,14 @@ class ChatService:
         summary: list[dict[str, Any]] = []
         if resume := tool_context.get("resume_profile"):
             summary.append({"name": "resume_profile", "available": bool(resume.get("available")), "score": resume.get("score")})
+        if optimization := tool_context.get("resume_optimization_report"):
+            summary.append(
+                {
+                    "name": "resume_optimization_report",
+                    "available": bool(optimization.get("available")),
+                    "optimization_id": optimization.get("optimization_id"),
+                }
+            )
         if jobs := tool_context.get("job_search"):
             summary.append(
                 {
@@ -990,20 +1023,15 @@ class ChatService:
                     "query_count": len((knowledge.get("query_plan") or {}).get("queries") or []),
                 }
             )
-        return summary
-
-    @staticmethod
-    def _tool_args_summary(tool_args: dict[str, Any]) -> dict[str, Any]:
-        summary: dict[str, Any] = {}
-        if job_args := tool_args.get("job_search"):
-            summary["job_search"] = {
-                "keyword": job_args.get("keyword"),
-                "city": job_args.get("city"),
-                "experience": job_args.get("experience"),
-                "skills": list(job_args.get("skills") or [])[:8],
-            }
-        if knowledge_args := tool_args.get("knowledge_search"):
-            summary["knowledge_search"] = {"query": knowledge_args.get("query")}
+        if news := tool_context.get("news_search"):
+            summary.append(
+                {
+                    "name": "news_search",
+                    "result_count": news.get("total", 0),
+                    "source": news.get("source"),
+                    "fallback_notice": news.get("fallback_notice"),
+                }
+            )
         return summary
 
     @staticmethod
@@ -1031,27 +1059,6 @@ class ChatService:
                 for hit in hits[:5]
             ],
         }
-
-    async def _run_tools(
-        self,
-        *,
-        user_id: str,
-        intent: str,
-        message: str,
-        tools: list[str],
-        tool_args: dict[str, Any] | None = None,
-        provider=None,
-        request_id: str | None = None,
-    ) -> dict[str, Any]:
-        return await ChatToolExecutor(db=self.chat_repository.db).run_async(
-            user_id=user_id,
-            intent=intent,
-            message=message,
-            tools=tools,
-            tool_args=tool_args,
-            provider=provider,
-            request_id=request_id,
-        )
 
     def _remember_turn(
         self,
@@ -1280,11 +1287,19 @@ class ChatService:
         return self.chat_repository.create(
             user_id=user_id,
             messages=[],
-            agent_states={self.supervisor.agent_name: "thinking"},
-            last_agent=self.supervisor.agent_name,
+            agent_states={"chat_assistant": "thinking"},
+            last_agent="chat_assistant",
             token_count=0,
         )
 
     @staticmethod
     def encode_sse(events: list[dict[str, Any]]) -> str:
         return "".join(encode_sse_event(event) for event in events)
+
+    @staticmethod
+    def _actual_agent_chain(*, base_turn, assistant_name: str) -> list[str]:
+        chain: list[str] = []
+        if getattr(base_turn, "plan_source", "") == "llm":
+            chain.append("chat_planner")
+        chain.append(assistant_name)
+        return chain

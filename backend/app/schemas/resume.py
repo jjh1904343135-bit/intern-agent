@@ -18,3 +18,11 @@ class ResumeStatusResponse(BaseModel):
     parse_error: str | None
     score: dict | None = None
     progress: dict
+
+
+class ResumeOptimizeRequest(BaseModel):
+    job_id: str | None = None
+    raw_jd: str | None = None
+    target_role: str | None = None
+    resume_already_submitted: bool = False
+    force: bool = False

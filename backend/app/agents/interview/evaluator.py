@@ -4,6 +4,7 @@ import json
 import re
 from typing import Any
 
+from app.agents.runtime import AgentContext, AgentRunner
 from app.agents.interview.models import AnswerSignals, EvaluationState
 from app.agents.interview.tools import _extract_all_skills
 from app.core.providers.base import LLMProvider
@@ -50,11 +51,14 @@ class InterviewAnswerEvaluationService:
                 },
             )
             payload = extract_json_object(
-                await self.provider.generate(
-                    f"{rendered.system}\n\n{rendered.user}",
+                await AgentRunner().complete_text(
+                    agent_name="interview_answer_evaluator",
+                    context=AgentContext(provider=self.provider, request_id=request_id or "interview-evaluator", assistant_type="interview_assistant"),
+                    prompt=rendered.user,
+                    system_prompt=rendered.system,
+                    mode="state_machine",
                     temperature=0.0,
                     max_tokens=1000,
-                    request_id=request_id,
                 )
             )
         except (LLMJsonError, Exception):
@@ -262,6 +266,8 @@ def _score_depth(text: str) -> int:
         "监控",
     ]
     hits = sum(1 for item in keywords if item.lower() in text.lower())
+    if "遇到" in text and "先" in text and "再" in text:
+        hits += 1
     return min(5, max(1, hits + 2))
 
 

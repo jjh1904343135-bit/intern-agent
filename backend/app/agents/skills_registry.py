@@ -8,6 +8,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from app.core.providers.models import ToolSpec
+
 
 @dataclass(frozen=True)
 class SkillMetadata:
@@ -29,6 +31,9 @@ class ToolDefinition:
     runtime_kind: str
     intents: tuple[str, ...]
     handler_name: str
+    description: str = ""
+    parameters: dict[str, Any] = field(default_factory=lambda: {"type": "object", "properties": {}, "additionalProperties": False})
+    access: str = "read"
     enabled: bool = True
     selectable: bool = True
     automatic_context: bool = False
@@ -131,6 +136,29 @@ RUNTIME_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
         runtime_kind="runtime",
         intents=("job_search", "resume_review", "career_coaching", "interview_practice"),
         handler_name="resume_profile",
+        description="读取用户已经解析的默认简历画像与评分摘要。",
+        parameters={
+            "type": "object",
+            "properties": {"latest": {"type": "boolean", "description": "是否读取最近上传的简历"}},
+            "additionalProperties": False,
+        },
+    ),
+    ToolDefinition(
+        name="resume_optimization_report",
+        skill_slug="resume-optimization-tool",
+        runtime_kind="runtime",
+        intents=("resume_review", "career_coaching", "interview_practice"),
+        handler_name="resume_optimization_report",
+        description="读取已经由用户显式生成的最新简历优化报告，不创建新报告。",
+        parameters={
+            "type": "object",
+            "properties": {
+                "resume_id": {"type": ["string", "null"]},
+                "job_id": {"type": ["string", "null"]},
+                "target_role": {"type": ["string", "null"]},
+            },
+            "additionalProperties": False,
+        },
     ),
     ToolDefinition(
         name="job_search",
@@ -138,6 +166,17 @@ RUNTIME_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
         runtime_kind="runtime",
         intents=("job_search", "interview_practice"),
         handler_name="job_search",
+        description="根据岗位关键词、城市、经验和技能检索公开岗位。",
+        parameters={
+            "type": "object",
+            "properties": {
+                "keyword": {"type": ["string", "null"]},
+                "city": {"type": ["string", "null"]},
+                "experience": {"type": ["string", "null"]},
+                "skills": {"type": "array", "items": {"type": "string"}},
+            },
+            "additionalProperties": False,
+        },
     ),
     ToolDefinition(
         name="application_list",
@@ -145,6 +184,12 @@ RUNTIME_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
         runtime_kind="runtime",
         intents=("application_tracking",),
         handler_name="application_list",
+        description="读取用户本地保存的投递记录。",
+        parameters={
+            "type": "object",
+            "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 30}},
+            "additionalProperties": False,
+        },
     ),
     ToolDefinition(
         name="knowledge_search",
@@ -152,6 +197,17 @@ RUNTIME_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
         runtime_kind="runtime",
         intents=("career_coaching", "resume_review", "interview_practice"),
         handler_name="knowledge_search",
+        description="检索项目知识库并返回带来源的技术证据。",
+        parameters={
+            "type": "object",
+            "properties": {
+                "query": {"type": "string"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 10},
+                "min_score": {"type": "number", "minimum": 0, "maximum": 1},
+            },
+            "required": ["query"],
+            "additionalProperties": False,
+        },
     ),
     ToolDefinition(
         name="news_search",
@@ -159,6 +215,16 @@ RUNTIME_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
         runtime_kind="runtime",
         intents=("career_coaching",),
         handler_name="news_search",
+        description="检索公开的近期 AI、技术或求职新闻。",
+        parameters={
+            "type": "object",
+            "properties": {
+                "query": {"type": "string"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 8},
+            },
+            "required": ["query"],
+            "additionalProperties": False,
+        },
     ),
     ToolDefinition(
         name="assistant_memory",
@@ -181,21 +247,22 @@ DIAGNOSTIC_SKILL_SLUGS = {
 }
 
 AGENT_SKILL_SCOPES: dict[str, tuple[str, ...]] = {
-    "chat": ("resume_profile", "job_search", "application_list", "knowledge_search", "news_search", "assistant_memory"),
-    "supervisor": ("resume_profile", "job_search", "application_list", "knowledge_search", "news_search", "assistant_memory"),
-    "chat_planner": ("resume_profile", "job_search", "application_list", "knowledge_search", "news_search", "assistant_memory"),
+    "chat": ("resume_profile", "resume_optimization_report", "job_search", "application_list", "knowledge_search", "news_search", "assistant_memory"),
+    "supervisor": ("resume_profile", "resume_optimization_report", "job_search", "application_list", "knowledge_search", "news_search", "assistant_memory"),
+    "chat_prompt_builder": ("resume_profile", "resume_optimization_report", "job_search", "application_list", "knowledge_search", "news_search", "assistant_memory"),
+    "chat_planner": ("resume_profile", "resume_optimization_report", "job_search", "application_list", "knowledge_search", "news_search", "assistant_memory"),
     "resume_parser": (),
-    "resume_scorer": ("resume_profile",),
-    "interview": ("resume_profile", "job_search", "knowledge_search"),
+    "resume_scorer": ("resume_profile", "resume_optimization_report"),
+    "interview": ("resume_profile", "resume_optimization_report", "job_search", "knowledge_search"),
     "notification": ("application_list",),
 }
 
 INTENT_TOOL_SCOPES: dict[str, tuple[str, ...]] = {
     "job_search": ("resume_profile", "job_search"),
-    "resume_review": ("resume_profile",),
-    "interview_practice": ("resume_profile", "job_search", "knowledge_search"),
+    "resume_review": ("resume_profile", "resume_optimization_report"),
+    "interview_practice": ("resume_profile", "resume_optimization_report", "job_search", "knowledge_search"),
     "application_tracking": ("application_list",),
-    "career_coaching": ("resume_profile",),
+    "career_coaching": ("resume_profile", "resume_optimization_report"),
 }
 
 INTENT_SKILL_SCOPES: dict[str, tuple[str, ...]] = {
@@ -237,6 +304,27 @@ def tools_for_intent(intent: str, *, agent_name: str = "chat") -> list[str]:
     scoped = _scoped_tool_names(intent=intent, agent_name=agent_name, include_automatic=False)
     allowed = allowed_chat_tools()
     return [tool for tool in scoped if tool in allowed]
+
+
+def tool_specs_for_intent(intent: str, *, agent_name: str = "chat") -> list[ToolSpec]:
+    return tool_specs_for_names(tools_for_intent(intent, agent_name=agent_name))
+
+
+def tool_specs_for_names(names: list[str]) -> list[ToolSpec]:
+    specs: list[ToolSpec] = []
+    for name in names:
+        definition = tool_definition(name)
+        if definition is None:
+            continue
+        specs.append(
+            ToolSpec(
+                name=definition.name,
+                description=definition.description or definition.name,
+                parameters=definition.parameters,
+                access="write" if definition.access == "write" else "read",
+            )
+        )
+    return specs
 
 
 def skills_for_scope(*, agent_name: str, intent: str | None = None, include_diagnostic: bool = False) -> list[str]:

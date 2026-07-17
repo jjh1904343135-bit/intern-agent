@@ -32,8 +32,7 @@ This project should be easy to clone, inspect, test, and hand off. Keep source c
 
 - `README.md` is the entry point, not a changelog or full project diary.
 - Use `CONTRIBUTING.md` for engineering rules.
-- Use `docs/architecture/` for stable architecture and onboarding maps.
-- Use `docs/security/` for risk and compliance boundaries.
+- Use `docs/backend-agent-system/` for the stable Agent architecture, learning route, and safety boundaries.
 - Use `docs/evaluation/` for reproducible evaluation notes.
 - Generated reports should be dated snapshots or ignored artifacts, not ambiguous Markdown files in source folders.
 - Third-party knowledge-source Markdown is data, not project documentation. Keep provenance and ingestion behavior clear.

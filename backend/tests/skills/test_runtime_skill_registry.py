@@ -19,6 +19,10 @@ from app.agents.skills_registry import (
 )
 
 
+BACKEND_ROOT = Path(__file__).resolve().parents[2]
+PROJECT_ROOT = BACKEND_ROOT if (BACKEND_ROOT / "skills/resume-profile-tool").exists() else BACKEND_ROOT.parent
+
+
 def test_runtime_tools_have_skill_metadata() -> None:
     catalog = skill_catalog()
     for definition in RUNTIME_TOOL_DEFINITIONS:
@@ -40,11 +44,12 @@ def test_chat_allowed_tools_come_from_selectable_runtime_definitions() -> None:
 
 def test_intent_scopes_only_expose_relevant_tools() -> None:
     assert tools_for_intent("job_search") == ["resume_profile", "job_search"]
-    assert tools_for_intent("resume_review") == ["resume_profile"]
+    assert tools_for_intent("resume_review") == ["resume_profile", "resume_optimization_report"]
     assert tools_for_intent("application_tracking") == ["application_list"]
     assert "job_search" not in tools_for_intent("application_tracking")
     assert "telegram_notification" not in AGENT_SKILL_SCOPES["chat"]
     assert AGENT_SKILL_SCOPES["resume_parser"] == ()
+    assert "resume_optimization_report" in AGENT_SKILL_SCOPES["interview"]
 
 
 def test_tool_manifest_is_scoped_and_compact() -> None:
@@ -88,22 +93,26 @@ def test_every_enabled_runtime_tool_has_skill_slug() -> None:
 
 
 def test_chat_runtime_does_not_execute_skill_scripts() -> None:
-    source = Path("backend/app/services/chat_tool_service.py").read_text(encoding="utf-8")
+    source = (BACKEND_ROOT / "app/services/chat_tool_service.py").read_text(encoding="utf-8")
 
     assert "subprocess" not in source
     assert "skills/" not in source
     assert "scripts/" not in source
 
 
-def test_runtime_skill_scripts_call_registry_wrapper() -> None:
+def test_runtime_skill_scripts_use_runtime_wrapper_except_explicit_write_cli() -> None:
     scripts = [
-        Path("skills/resume-profile-tool/scripts/inspect_resume_profile.py"),
-        Path("skills/job-search-tool/scripts/discover_jobs.py"),
-        Path("skills/application-list-tool/scripts/list_applications.py"),
-        Path("skills/knowledge-search-tool/scripts/search_knowledge.py"),
+        PROJECT_ROOT / "skills/resume-profile-tool/scripts/inspect_resume_profile.py",
+        PROJECT_ROOT / "skills/job-search-tool/scripts/discover_jobs.py",
+        PROJECT_ROOT / "skills/application-list-tool/scripts/list_applications.py",
+        PROJECT_ROOT / "skills/knowledge-search-tool/scripts/search_knowledge.py",
     ]
 
     for script in scripts:
         source = script.read_text(encoding="utf-8")
         assert "run_chat_runtime_tool" in source
         assert "ChatToolExecutor" not in source
+
+    optimization_script = (PROJECT_ROOT / "skills/resume-optimization-tool/scripts/optimize_resume.py").read_text(encoding="utf-8")
+    assert "ResumeOptimizationService" in optimization_script
+    assert "run_chat_runtime_tool" not in optimization_script

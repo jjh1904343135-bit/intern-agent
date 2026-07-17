@@ -21,6 +21,7 @@ def _reset_chat_data() -> None:
         session.execute(text("DELETE FROM chat_sessions"))
         session.execute(text("DELETE FROM interview_sessions"))
         session.execute(text("DELETE FROM applications"))
+        session.execute(text("DELETE FROM resume_optimization_reports"))
         session.execute(text("DELETE FROM resumes"))
         session.execute(text("DELETE FROM jobs"))
         session.execute(text("DELETE FROM users"))
@@ -130,7 +131,7 @@ def test_chat_stream_returns_incremental_start_delta_end_and_persists_history() 
         assert events[-1]["metadata"]["request_id"]
         assert events[-1]["metadata"]["agent_run_id"].startswith("chat-")
         assert events[-1]["metadata"]["agent_name"] == "chat_assistant"
-        assert events[-1]["metadata"]["agent_chain"] == ["supervisor", "chat_assistant"]
+        assert events[-1]["metadata"]["agent_chain"] == ["chat_assistant"]
         assert events[-1]["metadata"]["agent_pipeline"]["phases"] == [
             "BeforeTurn",
             "BeforeReasoning",

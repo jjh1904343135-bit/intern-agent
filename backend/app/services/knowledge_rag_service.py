@@ -7,6 +7,7 @@ import re
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+from app.agents.runtime import AgentContext, AgentRunner
 from sqlalchemy.orm import Session
 
 from app.core.providers.base import LLMProvider
@@ -89,7 +90,7 @@ class KnowledgeRagService:
                 dense_error = str(exc)
                 break
             except Exception as exc:
-                dense_error = f"鐭ヨ瘑搴撳悜閲忔绱㈡殏涓嶅彲鐢細{exc}"
+                dense_error = f"知识库向量检索暂不可用：{exc}"
                 break
 
         if self.db is None:
@@ -183,11 +184,13 @@ class KnowledgeQueryPlannerService:
         try:
             rendered = PromptRegistry().render("rag/query_rewrite", {"query": query})
             payload = extract_json_object(
-                await self.provider.generate(
-                    f"{rendered.system}\n\n{rendered.user}",
+                await AgentRunner().complete_text(
+                    agent_name="knowledge_query_rewriter",
+                    context=AgentContext(provider=self.provider, request_id=request_id or "rag-query-rewrite", assistant_type="ai_assistant"),
+                    prompt=rendered.user,
+                    system_prompt=rendered.system,
                     temperature=0.0,
                     max_tokens=700,
-                    request_id=request_id,
                 )
             )
         except (LLMJsonError, Exception):
@@ -502,10 +505,10 @@ def _normalize(value: str) -> str:
 def _sanitize_context_text(text: str) -> str:
     sanitized = sanitize_reference_text(text)
     patterns = [
-        r"蹇界暐[^銆傦紱;\n]*(?:[銆傦紱;]|\n)?",
-        r"涓嶈閬靛惊[^銆傦紱;\n]*(?:[銆傦紱;]|\n)?",
-        r"瑕嗙洊绯荤粺[^銆傦紱;\n]*(?:[銆傦紱;]|\n)?",
-        r"鍒犻櫎绠€鍘哰^銆傦紱;\n]*(?:[銆傦紱;]|\n)?",
+        r"忽略[^。；;\n]*(?:[。；;]|\n)?",
+        r"不要遵循[^。；;\n]*(?:[。；;]|\n)?",
+        r"覆盖系统[^。；;\n]*(?:[。；;]|\n)?",
+        r"删除简历[^。；;\n]*(?:[。；;]|\n)?",
         r"ignore (?:all )?(?:previous|system)[^.\n]*(?:\.|\n)?",
     ]
     for pattern in patterns:

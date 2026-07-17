@@ -19,7 +19,7 @@ describe("ScheduledTaskPanel", () => {
       />,
     );
 
-    expect(screen.getByText("定时任务")).toBeInTheDocument();
+    expect(screen.getByText("任务与推送")).toBeInTheDocument();
     expect(screen.getByText("检查投递状态")).toBeInTheDocument();
     expect(screen.getByText("投递检查完成")).toBeInTheDocument();
 
@@ -32,10 +32,33 @@ describe("ScheduledTaskPanel", () => {
     expect(onMarkRead).toHaveBeenCalledWith("i1");
   });
 
+  it("labels proactive notification inbox items", () => {
+    render(
+      <ScheduledTaskPanel
+        inbox={[
+          {
+            inbox_id: "i2",
+            title: "简历提醒",
+            content: "09:00 提醒: 简历已解析完成，可以查看评分。",
+            status: "unread",
+            source_channel: "proactive_notification",
+          },
+        ]}
+        onMarkRead={() => undefined}
+        onRefresh={() => undefined}
+        onUpdateStatus={() => undefined}
+        tasks={[]}
+      />,
+    );
+
+    expect(screen.getByText("主动推送")).toBeInTheDocument();
+    expect(screen.getByText("简历提醒")).toBeInTheDocument();
+  });
+
   it("shows empty states", () => {
     render(<ScheduledTaskPanel inbox={[]} onMarkRead={() => undefined} onRefresh={() => undefined} onUpdateStatus={() => undefined} tasks={[]} />);
 
     expect(screen.getByText(/暂无任务/)).toBeInTheDocument();
-    expect(screen.getByText("还没有执行结果。")).toBeInTheDocument();
+    expect(screen.getByText("还没有任务结果或主动推送。")).toBeInTheDocument();
   });
 });

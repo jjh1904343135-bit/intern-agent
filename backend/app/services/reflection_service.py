@@ -4,11 +4,13 @@ import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
+from uuid import uuid4
 
 from app.agents.reflection import ReflectionAgent
 from app.agents.runtime import AgentContext, AgentRunner
 from app.core.providers.base import LLMProvider
 from app.prompts import PromptRegistry
+from app.repositories.agent_run_repository import SqlAgentRunRecorder
 from app.utils.llm_json import LLMJsonError, extract_json_object
 
 ReflectionReviseFn = Callable[..., Awaitable[str]]
@@ -58,9 +60,10 @@ class ReflectionService:
 
     MAX_REVISION_ATTEMPTS = 2
 
-    def __init__(self, *, provider: LLMProvider, prompt_registry: PromptRegistry | None = None) -> None:
+    def __init__(self, *, provider: LLMProvider, prompt_registry: PromptRegistry | None = None, db=None) -> None:
         self.provider = provider
         self.prompt_registry = prompt_registry or PromptRegistry()
+        self.db = db
 
     async def review_candidate(
         self,
@@ -84,14 +87,18 @@ class ReflectionService:
                 "metadata_json": json.dumps(metadata or {}, ensure_ascii=False, default=str),
             },
         )
+        reflection_run_id = f"reflection:{agent_run_id}:{uuid4()}"
+        metadata_context = {"template_id": rendered.template_id, "template_version": rendered.version, "workflow": "reflection", "run_key": reflection_run_id}
+        if self.db is not None:
+            metadata_context["run_recorder"] = SqlAgentRunRecorder(self.db, safe_metadata={"channel": channel})
         result = await AgentRunner().run(
             ReflectionAgent(),
             prompt=rendered.user,
             context=AgentContext(
                 provider=self.provider,
-                request_id=f"reflection:{agent_run_id}",
+                request_id=reflection_run_id,
                 assistant_type="reflection_agent",
-                metadata={"template_id": rendered.template_id, "template_version": rendered.version},
+                metadata=metadata_context,
             ),
             system_prompt=rendered.system,
             temperature=0.0,
@@ -121,9 +128,15 @@ class ReflectionService:
                 "tool_context_json": json.dumps(self._safe_tool_context(tool_context or {}), ensure_ascii=False, default=str),
             },
         )
+        revision_run_id = f"reflection-revision:{agent_run_id}:{uuid4()}"
+        revision_metadata = {"workflow": "reflection_revision", "run_key": revision_run_id}
+        if self.db is not None:
+            revision_metadata["run_recorder"] = SqlAgentRunRecorder(self.db, safe_metadata={"channel": channel})
         return (
-            await self.provider.generate(
-                rendered.user,
+            await AgentRunner().complete_text(
+                agent_name="reflection_reviser",
+                context=AgentContext(provider=self.provider, request_id=revision_run_id, assistant_type="reflection_agent", metadata=revision_metadata),
+                prompt=rendered.user,
                 system_prompt=rendered.system,
                 temperature=0.1,
                 max_tokens=900,

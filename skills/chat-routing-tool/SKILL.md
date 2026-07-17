@@ -1,6 +1,6 @@
 ---
 name: chat-routing-tool
-description: Use when inspecting or explaining Qingcheng AI chat complexity classification, prompt-template injection, SupervisorAgent routing, selected tool allowlists, or agent planning for a user message.
+description: Use when inspecting or explaining Qingcheng AI chat complexity classification, ChatPromptBuilder rendering, selected tool allowlists, or agent planning for a user message.
 runtime_tool: chat_routing_inspection
 runtime_kind: diagnostic
 agent_scopes: diagnostic
@@ -12,7 +12,7 @@ agent_scopes: diagnostic
 Use this skill to inspect how the AI assistant would route a message. The runtime first classifies the turn as `simple_answer` or `agentic_task`:
 
 - `simple_answer`: direct model answer, no tool execution, no planning.
-- `agentic_task`: SupervisorAgent planning, service-side tool allowlist, fact reading, generation, validation, and memory archival.
+- `agentic_task`: planner intent, ChatPromptBuilder rendering, model-selected read tools, validation, and memory archival.
 - `scheduled_task`: handled before normal model generation when the user asks to remind, repeat, list, pause, resume, or cancel scheduled tasks.
 - Natural job-search phrases such as `帮我搜一下美团开发岗`, `查一下腾讯 Java 岗`, or `推荐北京后端实习` must route to `agentic_task -> job_search`.
 - AI assistant replies should be plain Chinese text. ChatService strips Markdown headings, bold markers, list markers, code fences, and raw debug JSON before streaming and persistence.

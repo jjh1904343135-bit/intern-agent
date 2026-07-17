@@ -31,6 +31,7 @@ EXPECTED_SKILLS = {
     "news-search-tool": [],
     "llm-provider-tool": ["check_provider.py"],
     "resume-profile-tool": ["inspect_resume_profile.py"],
+    "resume-optimization-tool": ["optimize_resume.py"],
     "runtime-ops-tool": [],
     "scheduled-task-tool": [],
     "telegram-notification-tool": [],

@@ -9,7 +9,7 @@ from sqlalchemy import engine_from_config, pool
 
 from app.core.db import build_database_url
 from app.models.base import Base
-from app.models import application, chat_session, interview_session, job, knowledge, resume, user  # noqa: F401
+from app.models import agent_runtime, application, chat_session, interview_session, job, knowledge, resume, resume_optimization, user  # noqa: F401
 
 config = context.config
 config.set_main_option("sqlalchemy.url", build_database_url())

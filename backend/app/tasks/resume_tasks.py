@@ -26,9 +26,10 @@ def process_pending_resumes_once(limit: int = 10) -> int:
                 repository.save_parsed_content_progress(resume=resume, parsed_content=parsed_content)
                 score_report = asyncio.run(service.build_score_report(file_name=resume.file_name, parsed_content=parsed_content))
                 repository.mark_done(resume=resume, parsed_content=parsed_content, score_report=score_report)
-                processed += 1
             except Exception as exc:  # pragma: no cover - keep one bad resume from stopping the worker.
                 repository.mark_failed(resume=resume, parse_error=str(exc))
+            finally:
+                processed += 1
     return processed
 
 

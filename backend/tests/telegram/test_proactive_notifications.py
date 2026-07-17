@@ -124,6 +124,88 @@ def test_empty_profile_does_not_create_daily_onboarding_nudge(monkeypatch) -> No
     assert service._build_candidates(user_id="user-1", now=datetime(2026, 6, 7, 9, 30)) == []
 
 
+def test_build_user_context_compacts_resume_memory_applications_and_telegram(monkeypatch) -> None:
+    class FakeResumeRepository:
+        def __init__(self, db):
+            pass
+
+        def get_latest_by_user_id(self, *, user_id: str):
+            return SimpleNamespace(
+                parse_status="done",
+                parsed_content={
+                    "skills": ["Python", "FastAPI", "RAG"],
+                    "raw_text": "raw resume text must not leak",
+                },
+                score_report={"overall_score": 86, "risks": ["项目量化不足"]},
+            )
+
+    class FakeMemoryRepository:
+        def __init__(self, db):
+            pass
+
+        def list_active(self, **kwargs):
+            return [
+                {"key": "target_role", "summary": "目标岗位是 AI Agent 后端实习", "value": {"role": "AI Agent 后端实习"}},
+                {"key": "target_city", "summary": "目标城市北京", "value": {"city": "北京"}},
+                {"key": "preferred_company", "summary": "偏好腾讯和字节", "value": {"companies": ["腾讯", "字节"]}},
+                {"key": "learning_focus", "summary": "最近在补 RAG 和 LangGraph", "value": {"topics": ["RAG", "LangGraph"]}},
+            ]
+
+    class FakeApplicationRepository:
+        def __init__(self, db):
+            pass
+
+        def list_by_statuses(self, **kwargs):
+            return [
+                SimpleNamespace(job_id="job-1", status="waiting_feedback"),
+                SimpleNamespace(job_id="job-2", status="saved"),
+            ]
+
+    class FakeJobRepository:
+        def __init__(self, db):
+            pass
+
+        def get_by_ids(self, job_ids):
+            return [
+                SimpleNamespace(id="job-1", company="腾讯", title="AI Agent 工程师实习"),
+                SimpleNamespace(id="job-2", company="字节", title="后端实习生"),
+            ]
+
+    monkeypatch.setattr(notification_module, "ResumeRepository", FakeResumeRepository)
+    monkeypatch.setattr(notification_module, "AssistantMemoryRepository", FakeMemoryRepository)
+    monkeypatch.setattr(notification_module, "ApplicationRepository", FakeApplicationRepository)
+    monkeypatch.setattr(notification_module, "JobRepository", FakeJobRepository)
+
+    service = ProactiveNotificationService(
+        db=SimpleNamespace(),
+        bot_client=SimpleNamespace(),
+        provider=FakeProvider({"decision": "skip"}),
+        timezone_name="Asia/Shanghai",
+        quiet_start_hour=23,
+        quiet_end_hour=8,
+        daily_limit=3,
+        same_type_cooldown_hours=12,
+    )
+
+    context = service.build_user_context(
+        user_id="user-1",
+        account=SimpleNamespace(last_seen_at=datetime(2026, 6, 7, 9, 30), username="alice", chat_id="secret-chat-id"),
+    )
+
+    assert context["resume"]["score"] == 86
+    assert context["resume"]["skills"] == ["Python", "FastAPI", "RAG"]
+    assert context["preferences"]["target_roles"] == ["AI Agent 后端实习"]
+    assert context["preferences"]["target_cities"] == ["北京"]
+    assert context["preferences"]["preferred_companies"] == ["腾讯", "字节"]
+    assert context["applications"]["active_count"] == 2
+    assert context["applications"]["waiting_feedback_count"] == 1
+    assert context["telegram"]["timezone"] == "Asia/Shanghai"
+    serialized = json.dumps(context, ensure_ascii=False)
+    assert "raw resume text" not in serialized
+    assert "secret-chat-id" not in serialized
+    assert "token" not in serialized.lower()
+
+
 def test_rule_gate_blocks_quiet_hours_daily_limit_and_dynamic_cooldown() -> None:
     candidate = ProactiveCandidate(
         user_id="user-1",
@@ -341,6 +423,174 @@ def test_service_uses_recorded_cooldown_before_llm_decision(monkeypatch) -> None
 
     assert sent_count == 0
     assert event_repositories[0].skips == [("application_followup:next", "same_type_cooldown")]
+
+
+def test_service_records_pipeline_skip_when_candidates_exist(monkeypatch) -> None:
+    candidate = ProactiveCandidate(
+        user_id="user-1",
+        event_key="resume_status:resume-1:done",
+        event_type="resume_status",
+        event_time=datetime(2026, 6, 7, 9, 0),
+        title="resume ready",
+        severity="low",
+        evidence={"resume_id": "resume-1"},
+        message_hint="",
+    )
+
+    class FakeEventRepository:
+        def __init__(self, db):
+            self.skips: list[tuple[str, str]] = []
+
+        def count_sent_today(self, **kwargs):
+            return 0
+
+        def should_record_skip(self, **kwargs):
+            return True
+
+        def record_skip(self, **kwargs):
+            self.skips.append((kwargs["candidate"].event_key, kwargs["reason"]))
+
+    class FakeAccountRepository:
+        def __init__(self, db):
+            pass
+
+        def list_enabled(self, *, limit: int = 50):
+            return [SimpleNamespace(user_id="user-1", chat_id="42")]
+
+    event_repositories: list[FakeEventRepository] = []
+
+    def fake_event_repository(db):
+        repository = FakeEventRepository(db)
+        event_repositories.append(repository)
+        return repository
+
+    monkeypatch.setattr(notification_module, "NotificationEventRepository", fake_event_repository)
+    monkeypatch.setattr(notification_module, "TelegramAccountRepository", FakeAccountRepository)
+
+    service = ProactiveNotificationService(
+        db=SimpleNamespace(),
+        bot_client=SimpleNamespace(),
+        provider=FakeProvider({"decision": "skip"}),
+        timezone_name="Asia/Shanghai",
+        quiet_start_hour=23,
+        quiet_end_hour=8,
+        daily_limit=3,
+        same_type_cooldown_hours=12,
+        tick_prob=0.05,
+    )
+    service._build_candidates = lambda user_id, now, user_context=None: [candidate]
+    service.pipeline.random_value = lambda: 0.99
+
+    sent_count = asyncio.run(service.tick_once(now=datetime(2026, 6, 7, 9, 0)))
+
+    assert sent_count == 0
+    assert event_repositories[0].skips == [("resume_status:resume-1:done", "probability_miss")]
+
+
+def test_service_records_sent_notification_in_task_inbox(monkeypatch) -> None:
+    candidate = ProactiveCandidate(
+        user_id="user-1",
+        event_key="resume_status:resume-1:done",
+        event_type="resume_status",
+        event_time=datetime(2026, 6, 7, 9, 0),
+        title="resume ready",
+        severity="medium",
+        evidence={"resume_id": "resume-1", "source_kind": "resume_status"},
+        message_hint="",
+    )
+
+    class FakeEventRepository:
+        def __init__(self, db):
+            pass
+
+        def count_sent_today(self, **kwargs):
+            return 0
+
+        def last_sent_event(self, **kwargs):
+            return None
+
+        def last_sent_at(self, **kwargs):
+            return None
+
+        def recent_sent(self, **kwargs):
+            return []
+
+        def record_sent(self, **kwargs):
+            return SimpleNamespace(id="event-1")
+
+        def should_record_skip(self, **kwargs):
+            return True
+
+        def record_skip(self, **kwargs):
+            raise AssertionError("sent notifications should not record skip")
+
+    class FakeAccountRepository:
+        def __init__(self, db):
+            pass
+
+        def list_enabled(self, *, limit: int = 50):
+            return [SimpleNamespace(user_id="user-1", chat_id="42", last_seen_at=None)]
+
+    class FakeBotClient:
+        def send_message(self, *, chat_id: str, text: str):
+            return SimpleNamespace(ok=True)
+
+    class FakeScheduledTaskRepository:
+        inbox: list[dict] = []
+
+        def __init__(self, db):
+            pass
+
+        def record_inbox(self, **kwargs):
+            self.inbox.append(kwargs)
+            return SimpleNamespace(id="inbox-1")
+
+    class FakeDecider:
+        async def decide(self, **kwargs):
+            return ProactiveDecision(
+                decision="send",
+                reason="llm_send",
+                priority=0.8,
+                message="09:00 提醒: 简历已解析完成，可以查看评分。",
+                cooldown_hours=12,
+                raw={"decision": "send"},
+            )
+
+    class FakeReflectionService:
+        async def review_or_degrade(self, **kwargs):
+            return SimpleNamespace(status="passed", content=kwargs["candidate"], metadata={})
+
+    monkeypatch.setattr(notification_module, "NotificationEventRepository", FakeEventRepository)
+    monkeypatch.setattr(notification_module, "TelegramAccountRepository", FakeAccountRepository)
+    monkeypatch.setattr(notification_module, "ScheduledTaskRepository", FakeScheduledTaskRepository)
+
+    service = ProactiveNotificationService(
+        db=SimpleNamespace(),
+        bot_client=FakeBotClient(),
+        provider=FakeProvider({"decision": "send"}),
+        timezone_name="Asia/Shanghai",
+        quiet_start_hour=23,
+        quiet_end_hour=8,
+        daily_limit=3,
+        same_type_cooldown_hours=12,
+        tick_prob=1.0,
+    )
+    service._build_candidates = lambda user_id, now, user_context=None: [candidate]
+    service.decider = FakeDecider()
+    service.reflection_service = FakeReflectionService()
+
+    sent_count = asyncio.run(service.tick_once(now=datetime(2026, 6, 7, 9, 0)))
+
+    assert sent_count == 1
+    inbox = FakeScheduledTaskRepository.inbox[0]
+    assert inbox["user_id"] == "user-1"
+    assert inbox["task_id"] is None
+    assert inbox["task_run_id"] is None
+    assert inbox["source_channel"] == "proactive_notification"
+    assert inbox["content"] == "09:00 提醒: 简历已解析完成，可以查看评分。"
+    assert inbox["inbox_metadata"]["event_key"] == "resume_status:resume-1:done"
+    assert inbox["inbox_metadata"]["event_type"] == "resume_status"
+    assert inbox["inbox_metadata"]["decision_reason"] == "llm_send"
 
 
 def test_service_skips_accounts_outside_allowed_chat_ids(monkeypatch) -> None:

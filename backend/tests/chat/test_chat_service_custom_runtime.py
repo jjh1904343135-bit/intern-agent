@@ -51,9 +51,9 @@ async def test_chat_service_stream_uses_custom_runtime_without_database() -> Non
     assert events[0]["type"] == "start"
     assert events[-1]["type"] == "end"
     metadata = events[-1]["metadata"]
-    assert metadata["agent_runtime"] == "custom"
+    assert metadata["agent_runtime"] == "unified"
     assert metadata["context_compression"]["triggered"] is False
-    assert metadata["agent_chain"] == ["supervisor", "chat_assistant"]
+    assert metadata["agent_chain"] == ["chat_assistant"]
     assert metadata["agent_pipeline"]["phases"] == [
         "BeforeTurn",
         "BeforeReasoning",
@@ -100,7 +100,7 @@ async def test_chat_service_custom_runtime_reports_context_compression_without_d
     ]
 
     metadata = events[-1]["metadata"]
-    assert metadata["agent_runtime"] == "custom"
+    assert metadata["agent_runtime"] == "unified"
     assert metadata["context_compression"]["triggered"] is True
     assert metadata["context_compression"]["threshold_ratio"] == 0.5
     assert metadata["context_compression"]["after_tokens"] < metadata["context_compression"]["before_tokens"]
@@ -145,15 +145,6 @@ async def test_chat_service_reports_planner_metadata_for_agentic_turn(monkeypatc
 
     monkeypatch.setattr(settings, "llm_provider", "mock")
     monkeypatch.setattr(settings, "ai_assistant_memory_dir", str(tmp_path))
-    monkeypatch.setattr(
-        ChatService,
-        "_run_tools",
-        lambda self, **kwargs: {
-            "resume_profile": {"available": False, "score": None, "risks": []},
-            "job_search": {"total": 0, "jobs": [], "top_titles": [], "source_kind": "test"},
-        },
-    )
-
     events = [
         event
         async for event in service.stream_events(

@@ -1,6 +1,8 @@
 ﻿"""FastAPI application entrypoint."""
 
 from contextlib import asynccontextmanager
+import logging
+from threading import Thread
 
 from fastapi import FastAPI
 
@@ -20,6 +22,24 @@ from app.scripts.bootstrap_jobs import bootstrap_job_catalog
 from app.scripts.reindex_embeddings import rebuild_search_indexes
 from app.scripts.seed_default_user import ensure_default_admin_user
 
+logger = logging.getLogger(__name__)
+
+
+def _sync_jobs_and_indexes() -> None:
+    try:
+        bootstrap_job_catalog()
+        rebuild_search_indexes()
+    except Exception:  # noqa: BLE001 - background startup work must not kill the API.
+        logger.exception("Background job catalog bootstrap failed")
+
+
+def start_background_catalog_sync() -> Thread:
+    """Run slow external source synchronization after HTTP startup can finish."""
+
+    worker = Thread(target=_sync_jobs_and_indexes, name="job-catalog-bootstrap", daemon=True)
+    worker.start()
+    return worker
+
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
@@ -27,14 +47,8 @@ async def lifespan(_: FastAPI):
     with session_local() as db:
         ensure_default_admin_user(db)
 
-    # 国内岗位目录是岗位页的最低可用保障，必须在启动时同步。
-    bootstrap_job_catalog()
-
-    try:
-        rebuild_search_indexes()
-    except Exception:
-        # 索引失败不阻断 API，岗位列表仍可从 PostgreSQL 搜索。
-        pass
+    # 外部岗位源可能分别等待网络超时，不能阻塞 HTTP 健康检查。
+    start_background_catalog_sync()
     yield
 
 

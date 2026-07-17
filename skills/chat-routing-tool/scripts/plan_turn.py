@@ -12,7 +12,7 @@ TOOL = "chat-routing-tool"
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Inspect SupervisorAgent intent and tool routing.")
+    parser = argparse.ArgumentParser(description="Inspect ChatPromptBuilder intent and tool routing.")
     parser.add_argument("--message", help="User message to route.")
     parser.add_argument("--history-json", default="[]", help="JSON list of recent chat messages.")
     parser.add_argument("--tool-context-json", default="{}", help="JSON object with existing tool context.")
@@ -42,7 +42,7 @@ def main() -> int:
             raise ValueError("--message is required")
         bootstrap_project_paths()
         from app.agents.chat.complexity import ChatComplexityClassifier
-        from app.agents.supervisor import SupervisorAgent
+        from app.agents.supervisor import ChatPromptBuilder
 
         history = json.loads(args.history_json)
         tool_context = json.loads(args.tool_context_json)
@@ -66,7 +66,7 @@ def main() -> int:
                 )
             )
             return 0
-        turn = SupervisorAgent().plan_turn(message=args.message, history=history, tool_context=tool_context)
+        turn = ChatPromptBuilder().plan_turn(message=args.message, history=history, tool_context=tool_context)
         emit(
             ok(
                 TOOL,

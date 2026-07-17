@@ -68,7 +68,7 @@ async def test_llm_planner_accepts_fenced_json() -> None:
 
     assert plan.source == "llm"
     assert plan.intent == "resume_review"
-    assert plan.tools == ["resume_profile"]
+    assert plan.tools == ["resume_profile", "resume_optimization_report"]
 
 
 @pytest.mark.asyncio
@@ -99,7 +99,7 @@ async def test_unknown_intent_falls_back_to_rule_plan() -> None:
 
     assert plan.source == "rule_fallback"
     assert plan.intent == "resume_review"
-    assert plan.tools == ["resume_profile"]
+    assert plan.tools == ["resume_profile", "resume_optimization_report"]
     assert any("unknown_intent" in issue for issue in plan.issues)
 
 
@@ -116,7 +116,7 @@ async def test_unauthorized_tool_is_removed_and_recorded() -> None:
     )
 
     assert plan.source == "llm"
-    assert plan.tools == ["job_search"]
+    assert plan.tools == ["resume_profile", "job_search"]
     assert any("unauthorized_tool:delete_database" == issue for issue in plan.issues)
 
 
@@ -149,7 +149,7 @@ async def test_llm_planner_scope_allows_dynamic_knowledge_search() -> None:
 
     assert plan.source == "llm"
     assert plan.intent == "career_coaching"
-    assert plan.tools == ["knowledge_search"]
+    assert "knowledge_search" in plan.tools
 
 
 @pytest.mark.asyncio
@@ -166,4 +166,4 @@ async def test_llm_planner_scope_allows_dynamic_news_search() -> None:
 
     assert plan.source == "llm"
     assert plan.intent == "career_coaching"
-    assert plan.tools == ["news_search"]
+    assert "news_search" in plan.tools

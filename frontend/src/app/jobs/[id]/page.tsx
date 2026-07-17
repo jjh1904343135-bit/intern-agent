@@ -7,6 +7,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { JobCardItem } from "@/components/job-card";
 import { JobDecisionPanel } from "@/components/job-decision-panel";
 import { PageShell } from "@/components/page-shell";
+import { ResumeOptimizationCard, type ResumeOptimizationReport } from "@/components/resume-optimization-card";
 import { StatusPill } from "@/components/status-pill";
 import { SurfaceCard } from "@/components/surface-card";
 import { apiJson, apiRequest, type ApiEnvelope } from "@/lib/api";
@@ -33,6 +34,14 @@ type StartInterviewPayload = {
   reused?: boolean;
 };
 
+type DashboardPayload = {
+  resume: null | {
+    resume_id: string;
+    parse_status: string;
+    file_name: string;
+  };
+};
+
 export default function JobDetailPage() {
   const params = useParams<{ id: string }>();
   const router = useRouter();
@@ -41,6 +50,9 @@ export default function JobDetailPage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [starting, setStarting] = useState<"reuse" | "new" | "">("");
+  const [resumeId, setResumeId] = useState("");
+  const [optimizing, setOptimizing] = useState(false);
+  const [optimization, setOptimization] = useState<ResumeOptimizationReport | null>(null);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
 
@@ -60,6 +72,21 @@ export default function JobDetailPage() {
   useEffect(() => {
     void loadJob();
   }, [loadJob]);
+
+  useEffect(() => {
+    async function loadDefaultResume() {
+      try {
+        const response = await apiRequest<ApiEnvelope<DashboardPayload>>("/api/v1/dashboard/summary", { auth: true });
+        if (response.data.resume?.parse_status === "done") {
+          setResumeId(response.data.resume.resume_id);
+        }
+      } catch {
+        setResumeId("");
+      }
+    }
+
+    void loadDefaultResume();
+  }, []);
 
   async function handleSave() {
     if (!job) {
@@ -96,6 +123,29 @@ export default function JobDetailPage() {
       setError(requestError instanceof Error ? requestError.message : "开始面试失败，请先登录并上传已解析简历。");
     } finally {
       setStarting("");
+    }
+  }
+
+  async function handleOptimizeResume() {
+    if (!job || !resumeId) {
+      setError("请先登录并上传已解析简历。");
+      return;
+    }
+    setOptimizing(true);
+    setError("");
+    setMessage("");
+    try {
+      const response = await apiJson<ApiEnvelope<ResumeOptimizationReport>>(
+        `/api/v1/resume/${resumeId}/optimize`,
+        { job_id: job.id, force: true },
+        true,
+      );
+      setOptimization(response.data);
+      setMessage("已生成针对该岗位的简历优化和面试准备。");
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "简历优化失败，请确认已登录并上传已解析简历。");
+    } finally {
+      setOptimizing(false);
     }
   }
 
@@ -145,6 +195,9 @@ export default function JobDetailPage() {
           <button className="secondary-button" disabled={Boolean(starting)} onClick={() => void handleStartInterview(false)} type="button">
             {starting === "reuse" ? "打开中..." : "模拟面试"}
           </button>
+          <button className="secondary-button" disabled={optimizing} onClick={() => void handleOptimizeResume()} type="button">
+            {optimizing ? "优化中..." : "针对岗位优化简历"}
+          </button>
           <button className="secondary-button" disabled={Boolean(starting)} onClick={() => void handleStartInterview(true)} type="button">
             {starting === "new" ? "创建中..." : "新开一轮面试"}
           </button>
@@ -158,6 +211,8 @@ export default function JobDetailPage() {
         {message ? <p className="mt-5 rounded-2xl bg-emerald-50 px-4 py-3 text-sm text-emerald-700">{message}</p> : null}
         {error ? <p className="mt-5 rounded-2xl bg-amber-50 px-4 py-3 text-sm text-amber-700">{error}</p> : null}
       </SurfaceCard>
+
+      {optimization ? <ResumeOptimizationCard report={optimization} /> : null}
 
       <JobDecisionPanel job={job} />
 

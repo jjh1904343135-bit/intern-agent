@@ -12,6 +12,7 @@ from app.core.providers.claude_provider import ClaudeProviderError
 from app.core.providers.factory import get_provider
 from app.core.settings import settings
 from app.prompts import PromptRegistry
+from app.repositories.agent_run_repository import SqlAgentRunRecorder
 from app.repositories.resume_repository import ResumeRepository
 from app.tools.parsers.pdf_parser import extract_resume_text, parse_resume_text
 from app.utils.llm_json import LLMJsonError, extract_json_object
@@ -107,7 +108,13 @@ class ResumeService:
         raw_text = extract_resume_text(file_name, file_bytes)
         fallback = parse_resume_text(raw_text, file_name=file_name)
         provider = get_provider()
-        context = AgentContext(provider=provider, request_id=f"resume-parse:{file_name}", assistant_type=ResumeParserAgent.assistant_type)
+        request_id = f"resume-parse:{uuid4()}"
+        context = AgentContext(
+            provider=provider,
+            request_id=request_id,
+            assistant_type=ResumeParserAgent.assistant_type,
+            metadata={"workflow": "resume_parse", "run_key": request_id, "run_recorder": SqlAgentRunRecorder(self.resume_repository.db)},
+        )
         try:
             result = await AgentRunner().run(
                 ResumeParserAgent(),
@@ -125,7 +132,13 @@ class ResumeService:
         provider = get_provider()
         readable_resume = self._to_readable_resume(file_name=file_name, parsed_content=parsed_content)
         score_prompt = PromptRegistry().render("resume/score", {"readable_resume": readable_resume}).user
-        context = AgentContext(provider=provider, request_id=f"resume-score:{file_name}", assistant_type=ResumeScoringAgent.assistant_type)
+        request_id = f"resume-score:{uuid4()}"
+        context = AgentContext(
+            provider=provider,
+            request_id=request_id,
+            assistant_type=ResumeScoringAgent.assistant_type,
+            metadata={"workflow": "resume_score", "run_key": request_id, "run_recorder": SqlAgentRunRecorder(self.resume_repository.db)},
+        )
 
         try:
             result = await AgentRunner().run(ResumeScoringAgent(), prompt=score_prompt, context=context)

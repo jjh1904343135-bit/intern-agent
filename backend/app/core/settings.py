@@ -54,6 +54,10 @@ class Settings(BaseSettings):
     llm_context_reserved_output_tokens: int = 900
     chat_llm_planner_enabled: bool = True
     chat_llm_planner_max_tokens: int = 500
+    agent_max_model_rounds: int = 4
+    agent_max_tool_calls: int = 6
+    agent_tool_timeout_seconds: float = 30.0
+    agent_tool_result_char_limit: int = 12000
     dream_enabled: bool = True
     dream_interval_hours: int = 2
     dream_max_batch_size: int = 20
@@ -94,7 +98,7 @@ class Settings(BaseSettings):
     telegram_notification_tick_seconds: int = 300
     telegram_bind_code_ttl_minutes: int = 10
     proactive_daily_max: int = 1
-    proactive_tick_prob: float = 0.05
+    proactive_tick_prob: float = 0.2
     proactive_min_energy: float = 0.3
     proactive_enable_job_discovery: bool = True
     proactive_enable_news_discovery: bool = True

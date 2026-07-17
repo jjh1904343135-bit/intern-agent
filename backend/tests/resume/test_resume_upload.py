@@ -59,6 +59,7 @@ def _reset_auth_and_resume_data() -> None:
         session.execute(text("DELETE FROM chat_sessions"))
         session.execute(text("DELETE FROM interview_sessions"))
         session.execute(text("DELETE FROM applications"))
+        session.execute(text("DELETE FROM resume_optimization_reports"))
         session.execute(text("DELETE FROM resumes"))
         session.execute(text("DELETE FROM jobs"))
         session.execute(text("DELETE FROM users"))

@@ -23,8 +23,10 @@ class SupervisorTurn:
     planner_issues: list[str] = field(default_factory=list)
 
 
-class SupervisorAgent:
-    agent_name = "supervisor"
+class ChatPromptBuilder:
+    """确定性 Prompt 构建器，不进行模型推理。"""
+
+    agent_name = "chat_prompt_builder"
 
     def plan_turn(self, *, message: str, history: list[dict] | None = None, tool_context: dict | None = None) -> SupervisorTurn:
         intent = self._detect_intent(message)
@@ -308,3 +310,7 @@ class SupervisorAgent:
         for pattern in injection_patterns:
             sanitized = re.sub(pattern, "", sanitized, flags=re.IGNORECASE)
         return sanitized.strip()
+
+
+# 兼容已有导入；新代码和文档统一称为 ChatPromptBuilder（聊天提示词构建器）。
+SupervisorAgent = ChatPromptBuilder

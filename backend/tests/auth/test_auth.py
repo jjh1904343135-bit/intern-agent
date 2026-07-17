@@ -17,6 +17,7 @@ def _reset_users() -> None:
         session.execute(text("DELETE FROM chat_sessions"))
         session.execute(text("DELETE FROM interview_sessions"))
         session.execute(text("DELETE FROM applications"))
+        session.execute(text("DELETE FROM resume_optimization_reports"))
         session.execute(text("DELETE FROM resumes"))
         session.execute(text("DELETE FROM users"))
         session.commit()

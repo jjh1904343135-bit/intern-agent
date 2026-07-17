@@ -3,6 +3,7 @@
 import json
 from typing import Any
 
+from app.agents.runtime import AgentContext, AgentRunner
 from app.core.providers.base import LLMProvider
 from app.prompts import PromptRegistry
 from app.utils.llm_json import LLMJsonError, extract_json_object
@@ -36,11 +37,13 @@ class JobMatchExplanationService:
                 },
             )
             payload = extract_json_object(
-                await self.provider.generate(
-                    f"{rendered.system}\n\n{rendered.user}",
+                await AgentRunner().complete_text(
+                    agent_name="job_match_explainer",
+                    context=AgentContext(provider=self.provider, request_id=request_id or "job-match", assistant_type="ai_assistant"),
+                    prompt=rendered.user,
+                    system_prompt=rendered.system,
                     temperature=0.0,
                     max_tokens=900,
-                    request_id=request_id,
                 )
             )
         except LLMJsonError as exc:

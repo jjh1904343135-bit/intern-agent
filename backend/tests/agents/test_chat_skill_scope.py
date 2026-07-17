@@ -19,7 +19,7 @@ def test_resume_review_prompt_does_not_load_job_or_application_skills() -> None:
     turn = SupervisorAgent().plan_turn(message="帮我看看简历风险")
     prompt = f"{turn.system_prompt}\n{turn.prompt}"
 
-    assert turn.tools == ["resume_profile"]
+    assert turn.tools == ["resume_profile", "resume_optimization_report"]
     assert "resume-profile-tool" in prompt
     assert "assistant-memory-tool" in prompt
     assert "job-search-tool" not in prompt
@@ -40,7 +40,7 @@ def test_general_career_coaching_keeps_tool_scope_narrow() -> None:
     turn = SupervisorAgent().plan_turn(message="怎么规划后端学习")
     prompt = f"{turn.system_prompt}\n{turn.prompt}"
 
-    assert turn.tools == ["resume_profile", "knowledge_search"]
+    assert turn.tools == ["resume_profile", "resume_optimization_report", "knowledge_search"]
     assert "resume-profile-tool" in prompt
     assert "knowledge-search-tool" in prompt
     assert "job-search-tool" not in prompt

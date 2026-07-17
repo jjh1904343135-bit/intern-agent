@@ -20,6 +20,7 @@ def _reset_interview_data() -> None:
         session.execute(text("DELETE FROM chat_sessions"))
         session.execute(text("DELETE FROM interview_sessions"))
         session.execute(text("DELETE FROM applications"))
+        session.execute(text("DELETE FROM resume_optimization_reports"))
         session.execute(text("DELETE FROM resumes"))
         session.execute(text("DELETE FROM jobs"))
         session.execute(text("DELETE FROM users"))
@@ -199,6 +200,74 @@ def test_interview_start_builds_agent_state_from_job_and_resume_intersection() -
         report_state = detail_resp.json()["data"]["report"]["agent_state"]
         assert report_state["session_id"] == data["session_id"]
         assert report_state["candidate_profile"]["resume_id"] == resume_id
+    finally:
+        settings.llm_provider = original_provider
+
+
+def test_interview_start_includes_resume_optimization_handoff_when_available() -> None:
+    original_provider = settings.llm_provider
+    settings.llm_provider = "mock"
+    headers, job_id, resume_id = _prepare_user_and_job(
+        title="AI Agent 工程师实习生",
+        jd_text="负责 Python、RAG、Qdrant、FastAPI 工程化和 Agent 评测体系建设。",
+        parsed_resume={
+            "summary": "做过 InternAgent 求职项目，包含 RAG、Qdrant、FastAPI 和评测体系。",
+            "skills": ["Python", "FastAPI", "Qdrant", "RAG"],
+            "projects": [{"name": "InternAgent", "description": "RAG、Qdrant、FastAPI、Agent 评测"}],
+            "experience": [],
+            "education": [],
+        },
+    )
+
+    with session_local() as session:
+        session.execute(
+            text(
+                """
+                INSERT INTO resume_optimization_reports
+                    (user_id, resume_id, job_id, target_role, input_snapshot, report, source, model, status)
+                SELECT r.user_id, r.id, CAST(:job_id AS uuid), 'AI Agent 工程师实习生',
+                       '{"job_source":"test"}'::jsonb,
+                       CAST(:report AS jsonb),
+                       'gemma4', 'gemma4:26b', 'ready'
+                FROM resumes r
+                WHERE r.id = CAST(:resume_id AS uuid)
+                """
+            ),
+            {
+                "resume_id": resume_id,
+                "job_id": job_id,
+                "report": json.dumps(
+                    {
+                        "interview_handoff": {
+                            "likely_followups": ["你如何评估 RAG 召回质量？"],
+                            "risk_talk_tracks": ["如果被问指标，说明当前使用评测集而非生产流量。"],
+                            "bullet_deep_dive": [
+                                {
+                                    "bullet": "基于 FastAPI、Qdrant 和 RAG 构建求职 Agent 闭环",
+                                    "skill_tag": "RAG",
+                                    "evidence": "简历项目中出现 FastAPI、Qdrant、RAG",
+                                }
+                            ],
+                        }
+                    },
+                    ensure_ascii=False,
+                ),
+            },
+        )
+        session.commit()
+
+    try:
+        start_resp = client.post(
+            "/api/v1/interview/session/start",
+            headers=headers,
+            json={"job_id": job_id, "mode": "standard", "resume_id": resume_id, "force_new": True},
+        )
+
+        assert start_resp.status_code == 201
+        agent_state = start_resp.json()["data"]["agent_state"]
+        handoff = agent_state["candidate_profile"]["resume_optimization_handoff"]
+        assert handoff["likely_followups"] == ["你如何评估 RAG 召回质量？"]
+        assert handoff["bullet_deep_dive"][0]["skill_tag"] == "RAG"
     finally:
         settings.llm_provider = original_provider
 

@@ -23,7 +23,9 @@ from app.core.providers.factory import get_provider
 from app.prompts import PromptRegistry
 from app.repositories.assistant_memory_repository import AssistantMemoryRepository
 from app.repositories.interview_session_repository import InterviewSessionRepository
+from app.repositories.agent_run_repository import SqlAgentRunRecorder
 from app.repositories.job_repository import JobRepository
+from app.repositories.resume_optimization_repository import ResumeOptimizationRepository
 from app.repositories.resume_repository import ResumeRepository
 from app.services.assistant_memory_markdown_service import AssistantMemoryMarkdownService
 from app.services.reflection_service import ReflectionService
@@ -92,6 +94,12 @@ class InterviewService:
             job=job,
             resume=resume,
             round_type=self._round_type_from_mode(mode),
+        )
+        agent_state = self._attach_resume_optimization_handoff(
+            agent_state=agent_state,
+            user_id=user_id,
+            resume_id=str(resume.id),
+            job_id=job_id,
         )
         opening_question = first_question(agent_state)
         messages = [
@@ -219,7 +227,17 @@ class InterviewService:
         delta_count = 0
         provider = get_provider()
         feedback_agent = InterviewFeedbackAgent()
-        agent_context = AgentContext(provider=provider, request_id=request_id, assistant_type=INTERVIEW_ASSISTANT_TYPE)
+        agent_context = AgentContext(
+            provider=provider,
+            request_id=request_id,
+            assistant_type=INTERVIEW_ASSISTANT_TYPE,
+            metadata={
+                "workflow": "interview",
+                "user_id": user_id,
+                "run_key": agent_run_id,
+                "run_recorder": SqlAgentRunRecorder(self.interview_repository.db, safe_metadata={"session_id": session_id}),
+            },
+        )
         self._ensure_session_accepts_answer(session)
         agent_state = self._agent_state_for_session(session=session)
         round_info = self._current_round_info(session.messages or [], agent_state)
@@ -310,7 +328,7 @@ class InterviewService:
             issues.append(exc.message)
             final_text = f"{rule_feedback['feedback_text']} {rule_feedback['follow_up_question']}"
 
-        reflection = await ReflectionService(provider=provider).review_or_degrade(
+        reflection = await ReflectionService(provider=provider, db=self.interview_repository.db).review_or_degrade(
             channel="interview",
             user_request=answer,
             candidate=final_text,
@@ -863,7 +881,13 @@ class InterviewService:
         rule_feedback = evaluate_answer(answer, mode=mode)
         provider = get_provider()
         feedback_agent = InterviewFeedbackAgent()
-        context = AgentContext(provider=provider, request_id="interview-feedback", assistant_type=INTERVIEW_ASSISTANT_TYPE)
+        feedback_run_id = new_agent_run_id("interview-feedback")
+        context = AgentContext(
+            provider=provider,
+            request_id=feedback_run_id,
+            assistant_type=INTERVIEW_ASSISTANT_TYPE,
+            metadata={"workflow": "interview_feedback", "run_key": feedback_run_id, "run_recorder": SqlAgentRunRecorder(self.interview_repository.db)},
+        )
         try:
             result = await AgentRunner().run(
                 feedback_agent,
@@ -922,12 +946,46 @@ class InterviewService:
         resume = self.resume_repository.get_by_id(resume_id=str(session.resume_id), user_id=str(session.user_id)) if session.resume_id else None
         if job is None or resume is None:
             return {}
-        return initialize_interview_agent_state(
+        rebuilt = initialize_interview_agent_state(
             session_id=str(session.id),
             job=job,
             resume=resume,
             round_type=self._round_type_from_mode(session.mode),
         )
+        if resume is not None and job is not None:
+            rebuilt = self._attach_resume_optimization_handoff(
+                agent_state=rebuilt,
+                user_id=str(session.user_id),
+                resume_id=str(resume.id),
+                job_id=str(job.id),
+            )
+        return rebuilt
+
+    def _attach_resume_optimization_handoff(
+        self,
+        *,
+        agent_state: dict[str, Any],
+        user_id: str,
+        resume_id: str,
+        job_id: str,
+    ) -> dict[str, Any]:
+        latest = ResumeOptimizationRepository(self.interview_repository.db).get_latest(
+            user_id=user_id,
+            resume_id=resume_id,
+            job_id=job_id,
+        )
+        if latest is None:
+            return agent_state
+        report = latest.report or {}
+        handoff = report.get("interview_handoff")
+        if not isinstance(handoff, dict):
+            return agent_state
+        updated = dict(agent_state)
+        candidate_profile = dict(updated.get("candidate_profile") or {})
+        candidate_profile["resume_optimization_handoff"] = handoff
+        candidate_profile["resume_optimization_id"] = str(latest.id)
+        updated["candidate_profile"] = candidate_profile
+        return updated
 
     def _ensure_session_accepts_answer(self, session) -> None:
         report = session.report if isinstance(session.report, dict) else {}

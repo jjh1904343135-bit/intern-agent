@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from app.agents.runtime import AgentContext, AgentRunner
 from app.core.providers.base import LLMProvider
 from app.prompts import PromptRegistry
 from app.utils.llm_json import LLMJsonError, extract_json_object
@@ -420,7 +421,16 @@ class ScheduledTaskLLMExtractor:
         self.detector = detector or ScheduledTaskIntentDetector()
         self.enabled = enabled
 
-    async def extract(self, message: str, *, now: datetime | None = None, timezone_name: str = "Asia/Shanghai", request_id: str | None = None) -> ScheduledTaskIntent:
+    async def extract(
+        self,
+        message: str,
+        *,
+        now: datetime | None = None,
+        timezone_name: str = "Asia/Shanghai",
+        request_id: str | None = None,
+        run_recorder=None,
+        user_id: str | None = None,
+    ) -> ScheduledTaskIntent:
         if not self.enabled or self.provider.name.lower() == "mock":
             return ScheduledTaskIntent(handled=False)
 
@@ -435,11 +445,23 @@ class ScheduledTaskLLMExtractor:
                 },
             )
             payload = extract_json_object(
-                await self.provider.generate(
-                    f"{rendered.system}\n\n{rendered.user}",
+                await AgentRunner().complete_text(
+                    agent_name="scheduled_task_extractor",
+                    context=AgentContext(
+                        provider=self.provider,
+                        request_id=request_id or "scheduled-task-extract",
+                        assistant_type="ai_assistant",
+                        metadata={
+                            "workflow": "scheduled_task_extract",
+                            "user_id": user_id,
+                            "run_key": f"scheduled-task:{request_id or 'extract'}",
+                            **({"run_recorder": run_recorder} if run_recorder is not None else {}),
+                        },
+                    ),
+                    prompt=rendered.user,
+                    system_prompt=rendered.system,
                     temperature=0.0,
                     max_tokens=600,
-                    request_id=request_id,
                 )
             )
         except (LLMJsonError, Exception):

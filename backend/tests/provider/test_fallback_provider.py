@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 from app.core.providers.base import LLMProvider
 from app.core.providers.factory import get_provider
 from app.core.providers.fallback_provider import FallbackProvider
+from app.core.providers.models import AgentMessage
 from app.main import app
 from app.core.settings import settings
 
@@ -31,7 +32,7 @@ class BrokenProvider(LLMProvider):
     def supports_stream(self) -> bool:
         return True
 
-    async def generate(self, prompt: str, system_prompt: str | None = None) -> str:
+    async def generate(self, prompt: str, system_prompt: str | None = None, **kwargs) -> str:
         self.calls += 1
         raise RuntimeError("primary model timeout")
 
@@ -45,7 +46,7 @@ class BrokenProvider(LLMProvider):
 
 
 class EmptyProvider(BrokenProvider):
-    async def generate(self, prompt: str, system_prompt: str | None = None) -> str:
+    async def generate(self, prompt: str, system_prompt: str | None = None, **kwargs) -> str:
         self.calls += 1
         return ""
 
@@ -72,7 +73,7 @@ class WorkingProvider(LLMProvider):
     def model(self) -> str:
         return f"{self._name}-model"
 
-    async def generate(self, prompt: str, system_prompt: str | None = None) -> str:
+    async def generate(self, prompt: str, system_prompt: str | None = None, **kwargs) -> str:
         self.calls += 1
         return self.content
 
@@ -134,6 +135,21 @@ async def test_diagnose_reports_chain_status() -> None:
     assert [item["provider"] for item in body["chain"]] == ["claude", "qwen"]
     assert body["chain"][0]["reachable"] is False
     assert body["chain"][1]["reachable"] is True
+
+
+@pytest.mark.asyncio
+async def test_complete_pins_successful_provider_for_same_run() -> None:
+    primary = BrokenProvider("primary")
+    fallback = WorkingProvider("fallback")
+    provider = FallbackProvider([primary, fallback])
+
+    first = await provider.complete([AgentMessage(role="user", content="第一轮")], run_id="run-1")
+    second = await provider.complete([AgentMessage(role="user", content="第二轮")], run_id="run-1")
+
+    assert first.content == "fallback answer"
+    assert second.content == "fallback answer"
+    assert primary.calls == 1
+    assert fallback.calls == 2
 
 
 def test_factory_can_build_fallback_provider_from_settings() -> None:

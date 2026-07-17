@@ -18,6 +18,7 @@ def test_prompt_registry_renders_yaml_template_with_jinja_variables() -> None:
             "history_text": "user: 我想做后端",
             "context_text": "resume score=82",
             "response_contract": "必须包含匹配原因和投递建议",
+            "tool_guidance": "",
         },
     )
 

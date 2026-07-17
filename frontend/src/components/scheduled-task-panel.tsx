@@ -16,6 +16,8 @@ export type TaskInboxItem = {
   title: string;
   content: string;
   status: string;
+  source_channel?: string | null;
+  metadata?: Record<string, unknown> | null;
   created_at?: string | null;
 };
 
@@ -45,13 +47,17 @@ function shortTime(value?: string | null) {
   return value.replace("T", " ").slice(5, 16);
 }
 
+function inboxSourceLabel(source?: string | null) {
+  return source === "proactive_notification" ? "主动推送" : "定时任务";
+}
+
 export function ScheduledTaskPanel({ tasks, inbox, loading, onRefresh, onUpdateStatus, onMarkRead }: ScheduledTaskPanelProps) {
   return (
     <section className="mt-4 rounded-3xl border border-blue-100 bg-blue-50/50 p-3 text-xs text-slate-600">
       <div className="flex items-center justify-between gap-2">
         <div>
-          <div className="font-medium text-slate-950">定时任务</div>
-          <div className="mt-0.5 text-slate-500">到点执行，结果进收件箱</div>
+          <div className="font-medium text-slate-950">任务与推送</div>
+          <div className="mt-0.5 text-slate-500">到点执行，主动推送也会留痕</div>
         </div>
         <button className="rounded-full bg-white px-3 py-1.5 font-medium text-blue-700 shadow-sm" onClick={onRefresh} type="button">
           刷新
@@ -84,8 +90,8 @@ export function ScheduledTaskPanel({ tasks, inbox, loading, onRefresh, onUpdateS
       </div>
 
       <div className="mt-4 border-t border-blue-100 pt-3">
-        <div className="mb-2 font-medium text-slate-950">任务收件箱</div>
-        {inbox.length === 0 ? <div className="rounded-2xl bg-white px-3 py-3 text-slate-400">还没有执行结果。</div> : null}
+        <div className="mb-2 font-medium text-slate-950">消息收件箱</div>
+        {inbox.length === 0 ? <div className="rounded-2xl bg-white px-3 py-3 text-slate-400">还没有任务结果或主动推送。</div> : null}
         <div className="space-y-2">
           {inbox.slice(0, 3).map((item) => (
             <button
@@ -96,7 +102,10 @@ export function ScheduledTaskPanel({ tasks, inbox, loading, onRefresh, onUpdateS
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="truncate font-medium text-slate-950">{item.title}</span>
-                {item.status === "unread" ? <span className="rounded-full bg-blue-600 px-2 py-0.5 text-[10px] text-white">新</span> : null}
+                <span className="flex shrink-0 items-center gap-1">
+                  <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-500">{inboxSourceLabel(item.source_channel)}</span>
+                  {item.status === "unread" ? <span className="rounded-full bg-blue-600 px-2 py-0.5 text-[10px] text-white">新</span> : null}
+                </span>
               </div>
               <div className="mt-1 line-clamp-2 text-slate-500">{item.content}</div>
             </button>

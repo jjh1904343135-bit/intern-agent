@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from app.core.providers.base import LLMProvider
 from app.core.settings import settings
 from app.repositories.scheduled_task_repository import ScheduledTaskRepository
+from app.repositories.agent_run_repository import SqlAgentRunRecorder
 from app.services.scheduled_task_parser import ScheduledTaskIntent, ScheduledTaskIntentDetector, ScheduledTaskLLMExtractor
 
 
@@ -90,6 +91,8 @@ class ScheduledTaskService:
                 now=parser_now,
                 timezone_name=settings.telegram_timezone,
                 request_id=request_id,
+                run_recorder=SqlAgentRunRecorder(self.repository.db, safe_metadata={"channel": channel}),
+                user_id=user_id,
             )
             if llm_intent.handled:
                 return self._handle_intent(

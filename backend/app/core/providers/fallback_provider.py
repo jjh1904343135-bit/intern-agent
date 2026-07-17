@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from app.core.providers.base import LLMProvider
+from app.core.providers.models import AgentMessage, ModelTurn, ToolSpec
 
 
 @dataclass
@@ -20,6 +21,7 @@ class FallbackProvider(LLMProvider):
         self.providers = providers
         self.last_successful_provider: str | None = None
         self.last_failures: list[ProviderFailure] = []
+        self._pinned_runs: dict[str, LLMProvider] = {}
 
     @property
     def name(self) -> str:
@@ -95,6 +97,41 @@ class FallbackProvider(LLMProvider):
                     raise
                 failures.append(ProviderFailure(provider=provider.name, reason=str(exc)))
 
+        self.last_successful_provider = None
+        self.last_failures = failures
+        raise RuntimeError(self._format_failures(failures))
+
+    async def complete(
+        self,
+        messages: list[AgentMessage],
+        *,
+        tools: list[ToolSpec] | None = None,
+        response_schema: dict[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> ModelTurn:
+        run_id = str(kwargs.pop("run_id", "") or "")
+        pinned = self._pinned_runs.get(run_id) if run_id else None
+        providers = [pinned] if pinned is not None else self._configured_providers()
+        failures: list[ProviderFailure] = []
+        for provider in providers:
+            try:
+                turn = await provider.complete(
+                    messages,
+                    tools=tools,
+                    response_schema=response_schema,
+                    **kwargs,
+                )
+                self.last_successful_provider = provider.name
+                self.last_failures = failures
+                if run_id and pinned is None:
+                    if len(self._pinned_runs) >= 256:
+                        self._pinned_runs.pop(next(iter(self._pinned_runs)))
+                    self._pinned_runs[run_id] = provider
+                return turn
+            except Exception as exc:  # noqa: BLE001 - normalize provider failures.
+                failures.append(ProviderFailure(provider=provider.name, reason=str(exc)))
+                if pinned is not None:
+                    break
         self.last_successful_provider = None
         self.last_failures = failures
         raise RuntimeError(self._format_failures(failures))
