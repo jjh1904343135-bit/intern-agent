@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
@@ -8,9 +8,9 @@ from sqlalchemy import text
 
 from app.core.settings import settings
 from app.core.database import session_local
-from app.repositories.chat_session_repository import ChatSessionRepository
-from app.repositories.notification_repository import TelegramAccountRepository, TelegramBindCodeRepository
-from app.services.telegram_bridge_service import (
+from app.features.chat.repository import ChatSessionRepository
+from app.features.notifications.repository import TelegramAccountRepository, TelegramBindCodeRepository
+from app.features.telegram.bridge import (
     BOUND_TEXT,
     STOPPED_TEXT,
     TelegramChatRunResult,
@@ -247,6 +247,7 @@ def test_handle_update_replies_to_bound_chat_without_managing_event_loop(monkeyp
 
 
 def test_telegram_dream_command_uses_memory_command_handler(monkeypatch, tmp_path) -> None:
+    user_id = _reset_telegram_bridge_data()
     bot = FakeBotClient()
     monkeypatch.setattr(settings, "ai_assistant_memory_dir", str(tmp_path))
 
@@ -254,14 +255,14 @@ def test_telegram_dream_command_uses_memory_command_handler(monkeypatch, tmp_pat
         raise AssertionError("dream commands must not enter ordinary chat")
 
     monkeypatch.setattr(TelegramBridgeService, "_run_chat", fail_run_chat)
-    service = TelegramBridgeService(
-        db=None,
-        bot_client=bot,
-        allowed_values={"42"},
-        default_user_email="telegram@example.com",
-    )
-
-    result = service._handle_memory_command(user_id="user-1", chat_id="42", text="/dream")
+    with session_local() as session:
+        service = TelegramBridgeService(
+            db=session,
+            bot_client=bot,
+            allowed_values={"42"},
+            default_user_email="telegram@example.com",
+        )
+        result = service._handle_memory_command(user_id=user_id, chat_id="42", text="/dream")
 
     assert result.processed is True
     assert result.message == "dream"
@@ -283,8 +284,8 @@ def test_handle_update_reuses_bound_telegram_chat_session(monkeypatch) -> None:
         sticky_session = ChatSessionRepository(session).create(
             user_id=user_id,
             messages=[],
-            agent_states={},
-            last_agent="chat_assistant",
+            workflow_status={},
+            last_component="chat_agent",
             token_count=0,
         )
         session_id = str(sticky_session.id)
@@ -322,8 +323,8 @@ def test_new_command_creates_fresh_telegram_chat_session(monkeypatch) -> None:
         old_session = ChatSessionRepository(session).create(
             user_id=user_id,
             messages=[{"role": "user", "content": "old"}],
-            agent_states={},
-            last_agent="chat_assistant",
+            workflow_status={},
+            last_component="chat_agent",
             token_count=3,
         )
         old_session_id = str(old_session.id)
@@ -369,8 +370,8 @@ def test_new_command_with_message_starts_fresh_session_then_runs_chat(monkeypatc
         old_session = ChatSessionRepository(session).create(
             user_id=user_id,
             messages=[{"role": "user", "content": "old"}],
-            agent_states={},
-            last_agent="chat_assistant",
+            workflow_status={},
+            last_component="chat_agent",
             token_count=3,
         )
         old_session_id = str(old_session.id)
@@ -414,8 +415,8 @@ def test_current_command_reports_active_telegram_session(monkeypatch) -> None:
                 {"role": "user", "content": "帮我看简历"},
                 {"role": "assistant", "content": "可以"},
             ],
-            agent_states={},
-            last_agent="chat_assistant",
+            workflow_status={},
+            last_component="chat_agent",
             token_count=8,
         )
         account = TelegramAccountRepository(session).upsert(user_id=user_id, chat_id="42", username="alice", first_name="Alice")
@@ -446,15 +447,15 @@ def test_sessions_command_lists_recent_chat_sessions() -> None:
         first = ChatSessionRepository(session).create(
             user_id=user_id,
             messages=[{"role": "user", "content": "第一轮"}],
-            agent_states={},
-            last_agent="chat_assistant",
+            workflow_status={},
+            last_component="chat_agent",
             token_count=3,
         )
         second = ChatSessionRepository(session).create(
             user_id=user_id,
             messages=[{"role": "user", "content": "第二轮"}],
-            agent_states={},
-            last_agent="chat_assistant",
+            workflow_status={},
+            last_component="chat_agent",
             token_count=3,
         )
         account = TelegramAccountRepository(session).upsert(user_id=user_id, chat_id="42", username="alice", first_name="Alice")
@@ -486,15 +487,15 @@ def test_use_command_switches_to_owned_chat_session() -> None:
         target = ChatSessionRepository(session).create(
             user_id=user_id,
             messages=[{"role": "user", "content": "目标会话"}],
-            agent_states={},
-            last_agent="chat_assistant",
+            workflow_status={},
+            last_component="chat_agent",
             token_count=4,
         )
         other = ChatSessionRepository(session).create(
             user_id=user_id,
             messages=[{"role": "user", "content": "其他会话"}],
-            agent_states={},
-            last_agent="chat_assistant",
+            workflow_status={},
+            last_component="chat_agent",
             token_count=4,
         )
         account = TelegramAccountRepository(session).upsert(user_id=user_id, chat_id="42", username="alice", first_name="Alice")

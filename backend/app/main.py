@@ -1,4 +1,4 @@
-﻿"""FastAPI application entrypoint."""
+"""FastAPI application entrypoint."""
 
 from contextlib import asynccontextmanager
 import logging
@@ -6,21 +6,21 @@ from threading import Thread
 
 from fastapi import FastAPI
 
-from app.controllers.application_controller import router as application_router
-from app.controllers.auth_controller import router as auth_router
-from app.controllers.chat_controller import router as chat_router
-from app.controllers.dashboard_controller import router as dashboard_router
-from app.controllers.health_controller import router as health_router
-from app.controllers.interview_controller import router as interview_router
-from app.controllers.job_controller import router as job_router
-from app.controllers.resume_controller import router as resume_router
-from app.controllers.scheduled_task_controller import router as scheduled_task_router
-from app.controllers.telegram_controller import router as telegram_router
+from app.features.applications.router import router as application_router
+from app.features.auth.router import router as auth_router
+from app.features.chat.router import router as chat_router
+from app.features.dashboard.router import router as dashboard_router
+from app.core.health_router import router as health_router
+from app.features.interviews.router import router as interview_router
+from app.features.jobs.router import router as job_router
+from app.features.resumes.router import router as resume_router
+from app.features.scheduling.router import router as scheduled_task_router
+from app.features.telegram.router import router as telegram_router
 from app.core.database import session_local
 from app.core.settings import settings
-from app.scripts.bootstrap_jobs import bootstrap_job_catalog
-from app.scripts.reindex_embeddings import rebuild_search_indexes
-from app.scripts.seed_default_user import ensure_default_admin_user
+from app.commands.bootstrap_jobs import bootstrap_job_catalog
+from app.commands.reindex_embeddings import rebuild_search_indexes
+from app.commands.seed_default_user import ensure_default_admin_user
 
 logger = logging.getLogger(__name__)
 

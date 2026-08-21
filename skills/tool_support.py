@@ -44,7 +44,7 @@ def resolve_user_id(db: Any, *, user_id: str | None = None, email: str | None = 
         return user_id
     if not email:
         return None
-    from app.repositories.user_repository import UserRepository
+    from app.features.auth.repository import UserRepository
 
     user = UserRepository(db).get_by_email(email)
     return str(user.id) if user is not None else None
@@ -78,13 +78,14 @@ def run_chat_runtime_tool(
     tool_args: dict[str, Any] | None = None,
     intent: str = "diagnostic",
 ) -> dict[str, Any]:
-    from app.services.chat_tool_service import ChatToolExecutor
+    import asyncio
+    from app.features.chat.tools import ChatToolSet
 
-    result = ChatToolExecutor(db=db).run(
+    result = asyncio.run(ChatToolSet(db=db).run_async(
         user_id=user_id or "",
         intent=intent,
         message=message,
         tools=[tool_name],
         tool_args=tool_args or {},
-    )
+    ))
     return result.get(tool_name) or {}

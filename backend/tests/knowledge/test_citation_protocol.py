@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from app.services.citation_protocol import build_citation_protocol, normalize_knowledge_citations
+from app.features.knowledge.citations import build_citation_protocol, normalize_knowledge_citations
 
 
 def test_knowledge_citations_are_structured_and_do_not_expose_point_ids() -> None:

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.services.resume_service import ResumeService
+from app.features.resumes.workflow import ResumeWorkflow
 
 from .eval_helpers import assert_excludes_terms, case_ids, flatten_strings, load_jsonl
 
@@ -12,7 +12,7 @@ RESUME_SCORE_CASES = load_jsonl("resume_score_cases.jsonl")
 
 @pytest.mark.parametrize("case", RESUME_SCORE_CASES, ids=case_ids(RESUME_SCORE_CASES))
 def test_resume_score_report_follows_rubric_contract(case: dict) -> None:
-    report = ResumeService._build_rule_score(case["parsed_content"])
+    report = ResumeWorkflow._build_rule_score(case["parsed_content"])
 
     for field in case["required_report_fields"]:
         assert field in report

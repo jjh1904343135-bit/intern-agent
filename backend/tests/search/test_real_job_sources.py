@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 from datetime import date
 
@@ -6,8 +6,8 @@ import pytest
 from sqlalchemy import text
 
 from app.core.database import session_local
-from app.scripts.sync_real_jobs import sync_real_jobs
-from app.tools.job_sources import (
+from app.commands.sync_real_jobs import sync_real_jobs
+from app.integrations.job_sources.sources import (
     JobSourceRecord,
     default_adapters,
     fetch_market_baseline_jobs,
@@ -174,7 +174,7 @@ def test_default_adapters_prioritize_domestic_sources_without_global_ats() -> No
 
 
 def test_liepin_mcp_adapter_is_configurable_and_disabled_without_token(monkeypatch) -> None:
-    import app.tools.job_sources as job_sources
+    import app.integrations.job_sources.sources as job_sources
 
     monkeypatch.setattr(job_sources.settings, "enable_liepin_mcp", True)
     monkeypatch.setattr(job_sources.settings, "liepin_mcp_url", "https://open-agent.liepin.com/mcp/user")
@@ -312,7 +312,7 @@ def test_fetch_liepin_mcp_jobs_can_pass_company_filter() -> None:
 
 
 def test_build_liepin_tool_arguments_maps_company_schema_field() -> None:
-    from app.tools.job_sources import _build_liepin_tool_arguments
+    from app.integrations.job_sources.sources import _build_liepin_tool_arguments
 
     args = _build_liepin_tool_arguments(
         {
@@ -541,7 +541,7 @@ def test_official_company_catalog_uses_requested_domestic_career_urls() -> None:
 
 
 def test_tavily_job_search_domains_focus_on_domestic_official_sources() -> None:
-    from app.tools.job_sources import _tavily_include_domains
+    from app.integrations.job_sources.sources import _tavily_include_domains
 
     domains = set(_tavily_include_domains())
 

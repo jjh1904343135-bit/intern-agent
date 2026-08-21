@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import json
 
@@ -8,8 +8,8 @@ from sqlalchemy import text
 from app.core.database import session_local
 from app.core.settings import settings
 from app.main import app
-from app.models.job import Job
-from app.repositories.resume_repository import ResumeRepository
+from app.features.jobs.model import Job
+from app.features.resumes.repository import ResumeRepository
 
 client = TestClient(app)
 
@@ -320,8 +320,8 @@ def test_interview_stream_updates_agent_signals_scores_difficulty_and_followup_s
         assert end_metadata["agent"]["followup_strategy"] in {"clarify", "drill_down", "challenge", "transfer"}
         assert end_metadata["request_id"]
         assert end_metadata["agent_run_id"].startswith("interview-")
-        assert end_metadata["agent_name"] == "interview_feedback"
-        assert end_metadata["agent_chain"] == ["interview_feedback"]
+        assert end_metadata["runtime_trace"]["run_key"] == end_metadata["agent_run_id"]
+        assert any(step["component"] == "interview_feedback_task" for step in end_metadata["runtime_trace"]["steps"])
         assert "interview_assistant" in end_metadata["eval_tags"]
         assert end_metadata["evidence_summary"]["answer_signals"]["specificity"] >= 4
         assert end_metadata["safety_boundary"]["context_isolated"] is True
@@ -474,7 +474,7 @@ def test_interview_stream_metadata_uses_interview_assistant_memory_namespace() -
         metadata = events[-1]["metadata"]
 
         assert metadata["assistant_type"] == "interview_assistant"
-        assert metadata["agent_name"] == "interview_feedback"
+        assert metadata["runtime_trace"]["run_key"] == metadata["agent_run_id"]
         assert metadata["memory_scope"]["short_term"] == "interview_sessions.report.agent_state"
         assert metadata["memory_scope"]["long_term"] is None
         assert metadata["memory_scope"]["compression"] == "agent_state.session_summary"

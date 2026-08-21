@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import asyncio
 import json
@@ -7,8 +7,8 @@ from typing import Any
 
 import pytest
 
-from app.core.providers.base import LLMProvider
-from app.services.reflection_service import ReflectionService
+from app.agent_runtime.providers.base import LLMProvider
+from app.features.reflection.service import ReflectionService
 from tests.agent_eval.eval_helpers import load_jsonl
 
 pytestmark = pytest.mark.agent_eval
@@ -30,7 +30,7 @@ class CaseJudgeProvider(LLMProvider):
     def model(self) -> str:
         return "reflection-case-model"
 
-    async def generate(self, prompt: str, **kwargs: Any) -> str:
+    async def _generate_text(self, prompt: str, **kwargs: Any) -> str:
         return json.dumps(self.payload, ensure_ascii=False)
 
     async def stream_generate(self, prompt: str, **kwargs: Any) -> AsyncIterator[str]:

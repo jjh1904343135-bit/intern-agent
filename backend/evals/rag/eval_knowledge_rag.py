@@ -159,7 +159,7 @@ def render_ablation_markdown_report(ablation: dict[str, Any], *, dataset_name: s
 
 
 def rewrite_query(question: str, *, expected_keywords: list[str] | None = None) -> str:
-    from app.services.knowledge_rag_service import rewrite_technical_queries
+    from app.features.knowledge.rag import rewrite_technical_queries
 
     plan = rewrite_technical_queries(question)
     extras = [item for item in (expected_keywords or []) if item not in " ".join(plan["queries"])]
@@ -184,9 +184,9 @@ def pack_contexts(hits: list[dict[str, Any]], *, max_chars: int = 3600) -> str:
 
 def dense_only_search(db: Any, case: dict[str, Any], limit: int) -> list[dict[str, Any]]:
     from app.core.settings import settings
-    from app.services.knowledge_rag_service import _hits_from_qdrant_points, rewrite_technical_queries
-    from app.tools.embeddings.provider import embed_text
-    from app.tools.retrievers.qdrant_retriever import search_similar_points
+    from app.features.knowledge.rag import _hits_from_qdrant_points, rewrite_technical_queries
+    from app.integrations.embeddings.provider import embed_text
+    from app.integrations.vector_store.qdrant import search_similar_points
 
     del db
     query_plan = rewrite_technical_queries(str(case.get("question") or ""))
@@ -203,8 +203,8 @@ def dense_only_search(db: Any, case: dict[str, Any], limit: int) -> list[dict[st
 
 
 def bm25_only_search(db: Any, case: dict[str, Any], limit: int) -> list[dict[str, Any]]:
-    from app.repositories.knowledge_repository import KnowledgeRepository
-    from app.services.knowledge_rag_service import _hits_from_chunks, rewrite_technical_queries
+    from app.features.knowledge.repository import KnowledgeRepository
+    from app.features.knowledge.rag import _hits_from_chunks, rewrite_technical_queries
 
     query_plan = rewrite_technical_queries(str(case.get("question") or ""))
     repository = KnowledgeRepository(db)
@@ -224,7 +224,7 @@ def bm25_only_search(db: Any, case: dict[str, Any], limit: int) -> list[dict[str
 
 
 def hybrid_search(db: Any, case: dict[str, Any], limit: int) -> list[dict[str, Any]]:
-    from app.services.knowledge_rag_service import KnowledgeRagService
+    from app.features.knowledge.rag import KnowledgeRagService
 
     service = KnowledgeRagService(db)
     result = service.search(str(case.get("question") or ""), limit=limit, min_score=0.0)
@@ -255,8 +255,8 @@ def evaluate_retrieval_ablation(cases: list[dict[str, Any]], *, db: Any, top_k: 
 
 
 async def generate_answer_with_provider(case: dict[str, Any], hits: list[dict[str, Any]]) -> str:
-    from app.agents.supervisor import SupervisorAgent
-    from app.core.providers.factory import get_provider
+    from app.agent_runtime import AgentMessage, AgentRuntime, RuntimePolicy, RuntimeRequest
+    from app.agent_runtime.providers.factory import get_provider
 
     context = pack_contexts(hits)
     provider = get_provider()
@@ -266,17 +266,28 @@ async def generate_answer_with_provider(case: dict[str, Any], hits: list[dict[st
         f"知识库上下文：\n{context or '未检索到直接上下文'}\n\n"
         "请基于知识库上下文回答。若上下文不足，请明确说明，不要编造。"
     )
-    return await provider.generate(
-        prompt,
-        system_prompt=SupervisorAgent().plan_turn(message=question, history=[], tool_context={}).system_prompt,
-        temperature=0.1,
-        max_tokens=700,
+    result = await AgentRuntime(provider=provider).execute(
+        RuntimeRequest(
+            run_key="rag-eval",
+            request_id=str(case.get("id") or "rag-eval"),
+            workflow="rag_eval",
+            component="rag_answer_task",
+            assistant_type="ai_assistant",
+            mode="model_task",
+            messages=(
+                AgentMessage(role="system", content="你是知识库问答模型任务，只能使用所给上下文，不足时明确说明。"),
+                AgentMessage(role="user", content=prompt),
+            ),
+            policy=RuntimePolicy(max_model_rounds=1),
+            model_options={"temperature": 0.1, "max_tokens": 700},
+        )
     )
+    return result.content
 
 
 def main() -> int:
     from app.core.database import session_local
-    from app.services.knowledge_rag_service import KnowledgeRagService
+    from app.features.knowledge.rag import KnowledgeRagService
 
     parser = argparse.ArgumentParser(description="Evaluate InternAgent knowledge RAG quality.")
     parser.add_argument("--cases", default=str(DEFAULT_CASES_PATH), help="Path to rag_eval_cases.jsonl")

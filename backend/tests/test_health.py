@@ -1,6 +1,6 @@
-﻿from fastapi.testclient import TestClient
+from fastapi.testclient import TestClient
 
-from app.core.providers.factory import get_provider
+from app.agent_runtime.providers.factory import get_provider
 from app.main import app
 
 

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.tools.job_discovery import recommend_jobs
+from app.integrations.job_sources.discovery import recommend_jobs
 
 from .eval_helpers import assert_contains_terms, assert_excludes_terms, case_ids, flatten_strings, load_jsonl
 

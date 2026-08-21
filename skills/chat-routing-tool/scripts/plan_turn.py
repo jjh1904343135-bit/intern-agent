@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 from pathlib import Path
 
@@ -12,7 +11,7 @@ TOOL = "chat-routing-tool"
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Inspect ChatPromptBuilder intent and tool routing.")
+    parser = argparse.ArgumentParser(description="Inspect deterministic chat intent and visible-tool routing.")
     parser.add_argument("--message", help="User message to route.")
     parser.add_argument("--history-json", default="[]", help="JSON list of recent chat messages.")
     parser.add_argument("--tool-context-json", default="{}", help="JSON object with existing tool context.")
@@ -27,10 +26,9 @@ def main() -> int:
             ok(
                 TOOL,
                 {
-                    "complexity": "agentic_task",
                     "intent": "job_search",
                     "tools": ["resume_profile", "job_search"],
-                    "prompt_template_id": "chat/supervisor",
+                    "policy": "ChatRoutePolicy",
                     "mode": "self-test",
                 },
             )
@@ -41,45 +39,17 @@ def main() -> int:
         if not args.message:
             raise ValueError("--message is required")
         bootstrap_project_paths()
-        from app.agents.chat.complexity import ChatComplexityClassifier
-        from app.agents.supervisor import ChatPromptBuilder
+        from app.features.chat.routing import ChatRoutePolicy
 
-        history = json.loads(args.history_json)
-        tool_context = json.loads(args.tool_context_json)
-        complexity = ChatComplexityClassifier().classify(args.message)
-        if complexity == "simple_answer":
-            emit(
-                ok(
-                    TOOL,
-                    {
-                        "complexity": complexity,
-                        "agent_name": "chat_assistant",
-                        "intent": "general_chat",
-                        "steps": ["direct_answer"],
-                        "tools": [],
-                        "prompt_template_id": "chat/simple_answer",
-                        "prompt_template_version": "v1",
-                        "prompt_chars": 0,
-                        "system_prompt_chars": 0,
-                    },
-                    input_payload=input_payload,
-                )
-            )
-            return 0
-        turn = ChatPromptBuilder().plan_turn(message=args.message, history=history, tool_context=tool_context)
+        turn = ChatRoutePolicy().route(args.message)
         emit(
             ok(
                 TOOL,
                 {
-                    "complexity": complexity,
-                    "agent_name": turn.agent_name,
                     "intent": turn.intent,
-                    "steps": turn.steps,
-                    "tools": turn.tools,
-                    "prompt_template_id": turn.prompt_template_id,
-                    "prompt_template_version": turn.prompt_template_version,
-                    "prompt_chars": len(turn.prompt),
-                    "system_prompt_chars": len(turn.system_prompt),
+                    "tools": list(turn.visible_tools),
+                    "response_contract": turn.response_contract,
+                    "policy": "ChatRoutePolicy",
                 },
                 input_payload=input_payload,
             )

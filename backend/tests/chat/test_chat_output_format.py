@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from app.services.chat_output_format import format_assistant_plain_text
+from app.features.chat.formatting import format_assistant_plain_text
 
 
 def test_format_assistant_plain_text_removes_markdown_without_losing_content() -> None:

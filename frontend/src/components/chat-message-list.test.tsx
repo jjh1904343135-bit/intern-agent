@@ -157,8 +157,8 @@ describe("ChatMessageList", () => {
             role: "assistant",
             content: "我会先读取简历再检索岗位。",
             agentTrace: [
-              { type: "agent_chain", agent: "chat_assistant", content: "supervisor → chat_assistant" },
-              { type: "tool_result", agent: "chat_assistant", content: "job_search: 3" },
+              { sequence: 1, type: "model", component: "chat_agent", status: "completed" },
+              { sequence: 2, type: "tool_call", component: "chat_agent", status: "completed", toolName: "job_search" },
             ],
           },
         ]}
@@ -168,11 +168,11 @@ describe("ChatMessageList", () => {
     );
 
     expect(screen.getByText("Agent Trace")).toBeInTheDocument();
-    expect(screen.queryByText("supervisor → chat_assistant")).not.toBeInTheDocument();
+    expect(screen.queryByText("tool: job_search")).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "展开运行轨迹" }));
 
-    expect(screen.getByText("supervisor → chat_assistant")).toBeInTheDocument();
-    expect(screen.getByText("job_search: 3")).toBeInTheDocument();
+    expect(screen.getAllByText("component: chat_agent")).toHaveLength(2);
+    expect(screen.getByText("tool: job_search")).toBeInTheDocument();
   });
 });

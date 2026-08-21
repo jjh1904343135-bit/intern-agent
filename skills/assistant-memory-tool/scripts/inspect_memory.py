@@ -40,7 +40,7 @@ def main() -> int:
     try:
         bootstrap_project_paths()
         from app.core.database import session_local
-        from app.repositories.assistant_memory_repository import AssistantMemoryRepository
+        from app.features.memory.repository import AssistantMemoryRepository
 
         db = session_local()
         try:

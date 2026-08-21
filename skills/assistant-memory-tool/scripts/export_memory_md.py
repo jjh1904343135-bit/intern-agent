@@ -30,7 +30,7 @@ def main() -> int:
                 {
                     "assistant_type": "ai_assistant",
                     "available": True,
-                    "path": "/app/runtime/memory/users/11111111-1111-1111-1111-111111111111/ai_assistant.md",
+                    "path": "/app/runtime/memory/users/11111111-1111-1111-1111-111111111111/ai_assistant/MEMORY.md",
                     "item_count": 1,
                     "char_count": 128,
                     "mode": "self-test",
@@ -49,7 +49,7 @@ def main() -> int:
     try:
         bootstrap_project_paths()
         from app.core.database import session_local
-        from app.services.assistant_memory_markdown_service import AssistantMemoryMarkdownService
+        from app.features.memory.snapshot import MemorySnapshotExporter
 
         db = session_local()
         try:
@@ -70,7 +70,7 @@ def main() -> int:
                     )
                 )
                 return 0
-            snapshot = AssistantMemoryMarkdownService(runtime_root=args.runtime_root).export_snapshot(
+            snapshot = MemorySnapshotExporter(runtime_root=args.runtime_root).export_snapshot(
                 db=db,
                 user_id=user_id,
                 assistant_type=args.assistant_type,

@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import json
 from pathlib import Path
@@ -9,8 +9,8 @@ from sqlalchemy import text
 from app.core.database import session_local
 from app.core.settings import settings
 from app.main import app
-from app.models.job import Job
-from app.repositories.resume_repository import ResumeRepository
+from app.features.jobs.model import Job
+from app.features.resumes.repository import ResumeRepository
 
 client = TestClient(app)
 
@@ -130,25 +130,17 @@ def test_chat_stream_returns_incremental_start_delta_end_and_persists_history() 
         assert events[-1]["metadata"]["source"] == "mock"
         assert events[-1]["metadata"]["request_id"]
         assert events[-1]["metadata"]["agent_run_id"].startswith("chat-")
-        assert events[-1]["metadata"]["agent_name"] == "chat_assistant"
-        assert events[-1]["metadata"]["agent_chain"] == ["chat_assistant"]
-        assert events[-1]["metadata"]["agent_pipeline"]["phases"] == [
-            "BeforeTurn",
-            "BeforeReasoning",
-            "PromptRender",
-            "Reasoner",
-            "AfterReasoning",
-            "AfterTurn",
-        ]
+        runtime_trace = events[-1]["metadata"]["runtime_trace"]
+        assert runtime_trace["run_key"] == events[-1]["metadata"]["agent_run_id"]
+        assert runtime_trace["status"] == "completed"
+        assert any(step["component"] == "chat_agent" and step["kind"] == "model" for step in runtime_trace["steps"])
         assert "job_search" in events[-1]["metadata"]["eval_tags"]
         assert events[-1]["metadata"]["evidence_summary"]["tool_count"] >= 1
         assert events[-1]["metadata"]["safety_boundary"]["tool_allowlist_enforced"] is True
         assert events[-1]["metadata"]["safety_boundary"]["no_auto_apply"] is True
         actions = events[-1]["metadata"]["suggested_actions"]
-        assert actions[0]["kind"] == "job_search"
-        assert actions[0]["href"].startswith("/jobs?")
-        assert any(action["kind"] == "resume_advice" for action in actions)
-        assert any(action["kind"] == "interview_start" for action in actions)
+        assert actions[0]["kind"] == "jobs"
+        assert actions[0]["href"] == "/jobs"
 
         with session_local() as session:
             rows = session.execute(text("SELECT messages FROM chat_sessions WHERE id = :session_id"), {"session_id": session_id}).scalar_one()
@@ -197,12 +189,9 @@ def test_chat_stream_reuses_existing_session_with_agent_memory() -> None:
             / "sessions"
             / f"{session_id}.jsonl"
         )
-        memory_lines = [json.loads(line) for line in session_memory_file.read_text(encoding="utf-8").splitlines()]
         assert len(rows) == 4
         assert "第二轮" in rows[-2]["content"]
-        assert session_memory_file.exists()
-        assert any(item["role"] == "user" and "第二轮" in item["content"] for item in memory_lines)
-        assert memory_lines[-1]["role"] == "assistant"
+        assert not session_memory_file.exists()
     finally:
         settings.llm_provider = original_provider
 
@@ -282,7 +271,7 @@ def test_chat_stream_regenerate_replaces_last_assistant_and_persists_metadata() 
         assert events[-1]["metadata"]["delta_count"] >= 1
         assert events[-1]["metadata"]["interrupted"] is False
         assert "total_latency_ms" in events[-1]["metadata"]
-        assert "tool_calls_summary" in events[-1]["metadata"]
+        assert "runtime_trace" in events[-1]["metadata"]
 
         with session_local() as session:
             rows = session.execute(text("SELECT messages FROM chat_sessions WHERE id = :session_id"), {"session_id": session_id}).scalar_one()
@@ -367,7 +356,7 @@ def test_chat_stream_uses_knowledge_search_for_technical_questions(monkeypatch) 
                 ],
             }
 
-    monkeypatch.setattr("app.services.chat_tool_service.KnowledgeRagService", FakeKnowledgeService)
+    monkeypatch.setattr("app.features.chat.tools.KnowledgeRagService", FakeKnowledgeService)
 
     try:
         with client.stream(
@@ -384,7 +373,7 @@ def test_chat_stream_uses_knowledge_search_for_technical_questions(monkeypatch) 
         reconstructed = "".join(event["content_delta"] for event in events if event["type"] == "delta")
 
         assert "knowledge_search" in metadata["tools"]
-        assert any(item["name"] == "knowledge_search" and item["result_count"] == 1 for item in metadata["tool_calls_summary"])
+        assert any(step["kind"] == "tool_call" and step.get("tool_name") == "knowledge_search" for step in metadata["runtime_trace"]["steps"])
         assert "八股知识库参考" in reconstructed
         assert metadata["knowledge_references"]["count"] == 1
         assert metadata["retrieval_summary"]["knowledge_search"]["result_count"] == 1
@@ -414,13 +403,9 @@ def test_chat_stream_metadata_uses_ai_assistant_memory_namespace() -> None:
 
         assert metadata["assistant_type"] == "ai_assistant"
         assert metadata["memory_scope"]["short_term"] == "chat_sessions"
-        assert metadata["memory_scope"]["long_term"] == "runtime/ai_assistant_memory"
+        assert metadata["memory_scope"]["long_term"] == "assistant_memories"
         assert metadata["memory_updates"]["assistant_type"] == "ai_assistant"
-        assert metadata["memory_updates"]["storage"] == "runtime/ai_assistant_memory"
-        assert "session" in metadata["memory_updates"]["memory_files"]
-        assert metadata["memory_snapshot"]["available"] is True
-        assert metadata["memory_snapshot"]["assistant_type"] == "ai_assistant"
-        assert metadata["memory_snapshot"]["path"].endswith("/MEMORY.md")
+        assert metadata["memory_updates"]["count"] == 0
         assert metadata["citation_protocol"]["version"] == "citation_v1"
         assert "interview_assistant" not in json.dumps(metadata["memory_used"], ensure_ascii=False)
 
@@ -442,7 +427,7 @@ def test_chat_stream_metadata_uses_ai_assistant_memory_namespace() -> None:
             / "sessions"
             / f"{session_id}.jsonl"
         )
-        assert session_memory_file.exists()
+        assert not session_memory_file.exists()
         assert ai_count == 0
         assert interview_count == 0
     finally:

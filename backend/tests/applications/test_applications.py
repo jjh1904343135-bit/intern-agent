@@ -1,13 +1,13 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 
 from app.core.database import session_local
 from app.main import app
-from app.models.application import Application
-from app.models.job import Job
-from app.tasks.application_tasks import advance_pending_applications_once
+from app.features.applications.model import Application
+from app.features.jobs.model import Job
+from app.features.applications.worker import advance_pending_applications_once
 
 client = TestClient(app)
 

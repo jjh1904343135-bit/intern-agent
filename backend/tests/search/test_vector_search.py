@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 from datetime import date
 
@@ -7,11 +7,11 @@ from sqlalchemy import text
 
 from app.core.database import session_local
 from app.main import app
-from app.models.job import Job
-from app.repositories.resume_repository import ResumeRepository
-from app.scripts.sync_real_jobs import sync_real_jobs
-from app.tools.job_sources import JobSourceRecord
-from app.tools.job_sources import fetch_market_baseline_jobs, fetch_official_company_jobs
+from app.features.jobs.model import Job
+from app.features.resumes.repository import ResumeRepository
+from app.commands.sync_real_jobs import sync_real_jobs
+from app.integrations.job_sources.sources import JobSourceRecord
+from app.integrations.job_sources.sources import fetch_market_baseline_jobs, fetch_official_company_jobs
 
 client = TestClient(app)
 
@@ -91,7 +91,7 @@ def test_jobs_search_returns_match_score_when_match_resume_enabled() -> None:
 
     client.post("/api/v1/auth/login", json={"email": "search@example.com", "password": "Test1234!"})
     with session_local() as session:
-        from app.scripts.reindex_embeddings import rebuild_job_embeddings, rebuild_resume_embeddings
+        from app.commands.reindex_embeddings import rebuild_job_embeddings, rebuild_resume_embeddings
 
         rebuild_job_embeddings(session)
         rebuild_resume_embeddings(session)
@@ -182,7 +182,7 @@ def test_jobs_search_keyword_returns_match_score_for_authenticated_resume() -> N
         )
         session.commit()
 
-        from app.scripts.reindex_embeddings import rebuild_job_embeddings, rebuild_resume_embeddings
+        from app.commands.reindex_embeddings import rebuild_job_embeddings, rebuild_resume_embeddings
 
         rebuild_job_embeddings(session)
         rebuild_resume_embeddings(session)
@@ -200,7 +200,7 @@ def test_jobs_search_keyword_returns_match_score_for_authenticated_resume() -> N
 
 
 def test_jobs_search_never_returns_example_apply_urls(monkeypatch) -> None:
-    import app.services.job_service as job_service_module
+    import app.features.jobs.service as job_service_module
 
     _reset_search_data()
     monkeypatch.setattr(job_service_module.settings, "enable_liepin_mcp", False)
@@ -246,7 +246,7 @@ def test_jobs_search_never_returns_example_apply_urls(monkeypatch) -> None:
 
 
 def test_jobs_search_prefers_china_market_and_exposes_display_fields(monkeypatch) -> None:
-    import app.services.job_service as job_service_module
+    import app.features.jobs.service as job_service_module
 
     _reset_search_data()
     monkeypatch.setattr(job_service_module.settings, "enable_liepin_mcp", False)
@@ -382,7 +382,7 @@ def test_jobs_search_prefers_live_liepin_mcp_over_static_official_catalog() -> N
 
 
 def test_jobs_search_refreshes_liepin_mcp_when_keyword_results_are_sparse(monkeypatch) -> None:
-    import app.services.job_service as job_service_module
+    import app.features.jobs.service as job_service_module
 
     _reset_search_data()
     monkeypatch.setattr(job_service_module.settings, "enable_liepin_mcp", True)
@@ -421,7 +421,7 @@ def test_jobs_search_refreshes_liepin_mcp_when_keyword_results_are_sparse(monkey
 
 
 def test_jobs_search_matches_company_and_role_tokens_in_one_query(monkeypatch) -> None:
-    import app.services.job_service as job_service_module
+    import app.features.jobs.service as job_service_module
 
     _reset_search_data()
     monkeypatch.setattr(job_service_module, "fetch_tencent_jobs", lambda **_: [])
@@ -494,7 +494,7 @@ def test_jobs_search_matches_company_and_role_tokens_in_one_query(monkeypatch) -
 
 
 def test_jobs_search_expands_company_role_aliases_beyond_tencent(monkeypatch) -> None:
-    import app.services.job_service as job_service_module
+    import app.features.jobs.service as job_service_module
 
     _reset_search_data()
     monkeypatch.setattr(job_service_module.settings, "enable_liepin_mcp", False)
@@ -562,7 +562,7 @@ def test_jobs_search_expands_company_role_aliases_beyond_tencent(monkeypatch) ->
 
 
 def test_big_tech_search_refreshes_named_companies_instead_of_anonymous_large_company(monkeypatch) -> None:
-    import app.services.job_service as job_service_module
+    import app.features.jobs.service as job_service_module
 
     _reset_search_data()
     monkeypatch.setattr(job_service_module.settings, "enable_liepin_mcp", True)
@@ -621,7 +621,7 @@ def test_big_tech_search_refreshes_named_companies_instead_of_anonymous_large_co
 
 
 def test_jobs_search_refreshes_tencent_official_for_company_role_query(monkeypatch) -> None:
-    import app.services.job_service as job_service_module
+    import app.features.jobs.service as job_service_module
 
     _reset_search_data()
     monkeypatch.setattr(job_service_module.settings, "enable_liepin_mcp", False)

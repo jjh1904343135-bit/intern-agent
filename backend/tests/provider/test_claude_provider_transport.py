@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 
-from app.core.providers.claude_provider import ClaudeProvider
+from app.agent_runtime.providers.claude_provider import ClaudeProvider
 from app.core.settings import settings
 
 
@@ -27,7 +27,7 @@ def test_claude_provider_prefers_ollama_chat_transport(monkeypatch) -> None:
 
         monkeypatch.setattr(provider, "_post_json", fake_post_json)
         result = asyncio.run(
-            provider.generate(
+            provider._generate_text(
                 "请用两句话总结后端实习面试前要准备什么。",
                 system_prompt="你是中文求职教练，请输出自然中文。",
             )
@@ -64,7 +64,7 @@ def test_claude_provider_maps_max_tokens_to_ollama_num_predict(monkeypatch) -> N
             return {"message": {"content": "连接正常"}}
 
         monkeypatch.setattr(provider, "_post_json", fake_post_json)
-        result = asyncio.run(provider.generate("请只回复连接正常", max_tokens=24))
+        result = asyncio.run(provider._generate_text("请只回复连接正常", max_tokens=24))
 
         assert result == "连接正常"
         assert captured["payload"]["options"]["num_predict"] == 24
@@ -182,7 +182,7 @@ def test_claude_provider_generate_uses_streaming_for_ollama_generate(monkeypatch
 
         monkeypatch.setattr(provider, "_post_json", fake_post_json)
         monkeypatch.setattr(provider, "_post_stream", fake_post_stream)
-        result = asyncio.run(provider.generate("请只回复连接正常", max_tokens=16))
+        result = asyncio.run(provider._generate_text("请只回复连接正常", max_tokens=16))
 
         assert result == "连接正常"
         assert captured["url"] == "http://model.example/api/generate"

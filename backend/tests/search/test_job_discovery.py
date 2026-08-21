@@ -7,9 +7,9 @@ from sqlalchemy import text
 
 from app.core.database import session_local
 from app.main import app
-from app.models.job import Job
-from app.repositories.resume_repository import ResumeRepository
-from app.tools.job_discovery import (
+from app.features.jobs.model import Job
+from app.features.resumes.repository import ResumeRepository
+from app.integrations.job_sources.discovery import (
     JobDiscoveryFilters,
     JobSearchCandidate,
     aggregate_discovered_jobs,

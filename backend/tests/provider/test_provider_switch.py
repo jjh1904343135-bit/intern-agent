@@ -1,9 +1,9 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 from fastapi.testclient import TestClient
 
-from app.core.providers.claude_provider import ClaudeProvider
-from app.core.providers.factory import get_provider
+from app.agent_runtime.providers.claude_provider import ClaudeProvider
+from app.agent_runtime.providers.factory import get_provider
 from app.core.settings import settings
 from app.main import app
 

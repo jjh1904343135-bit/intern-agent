@@ -1,452 +1,425 @@
-# 01. 统一运行时与工具调用实现
+# 01. Runtime（运行时）、Payload（载荷）与工具调用
 
-本文从代码层解释模型如何真正调用工具。建议一边阅读，一边打开 [AgentRunner](../../backend/app/agents/runtime/runner.py)、[Provider 数据类型](../../backend/app/core/providers/models.py) 和 [工具注册表](../../backend/app/agents/skills_registry.py)。
+本文解释项目最核心的代码：模型怎样提出工具调用、后端怎样执行、结果怎样回到下一轮、循环在哪里终止。主要源码：
 
-## 1. 要解决的核心问题
+- [contracts.py](../../backend/app/agent_runtime/contracts.py)
+- [runtime.py](../../backend/app/agent_runtime/runtime.py)
+- [tools.py](../../backend/app/agent_runtime/tools.py)
+- [tracing.py](../../backend/app/agent_runtime/tracing.py)
+- [providers](../../backend/app/agent_runtime/providers)
+- [chat/agent.py](../../backend/app/features/chat/agent.py)
 
-旧聊天链路大致是：
+## 1. 为什么需要统一 Runtime（运行时）
 
-```text
-Planner（规划器）
-  -> 参数提取器
-  -> 后端一次性执行计划工具
-  -> 把 tool_context 交给回答模型
-```
+如果每个业务 Service（服务）直接调用模型，会很快出现五套不同实现：消息格式不同、工具错误处理不同、Schema（结构约束）不同、Fallback（降级）不同、Trace（运行轨迹）也不同。统一 Runtime 解决的是执行协议，不是给所有类加 Agent 名字。
 
-它的问题不是“不能使用工具”，而是回答模型没有行动权：工具在模型回答前已经执行完，模型不能看到第一个工具结果后再决定是否需要第二个工具。
-
-真正的 Agent 循环应当是：
-
-```text
-模型决策 -> 工具调用 -> 观察结果 -> 模型继续决策 -> 最终答案
-```
-
-因此本项目把模型调用权、工具回灌和终止条件集中到 `AgentRunner.execute`。
-
-## 2. Runtime 在系统中的位置
-
-```mermaid
-flowchart LR
-  S["Service（业务服务）"] --> C["AgentContext（运行上下文）"]
-  S --> MSG["AgentMessage 列表"]
-  S --> SPEC["ToolSpec 工具规格"]
-  C --> R["AgentRunner.execute"]
-  MSG --> R
-  SPEC --> R
-  R <--> P["LLMProvider（模型供应器）"]
-  R --> V["权限与参数校验"]
-  V --> E["Tool Executor（工具执行器）"]
-  E --> O["Observation（观察结果）"]
-  O --> R
-  R --> OUT["AgentRunResult（运行结果）"]
-  R --> TRACE[("agent_runs / agent_steps")]
-```
-
-Service 负责准备业务上下文，Runtime 负责控制模型回合，Provider 负责屏蔽模型厂商差异，Tool Executor 负责调用实际业务服务。四者不能混在一起，否则会出现模型协议、数据库事务和业务规则相互耦合。
-
-## 3. 统一内部数据类型
-
-源码位于 [backend/app/core/providers/models.py](../../backend/app/core/providers/models.py)。
-
-### 3.1 AgentMessage：统一消息
+业务只提交 `RuntimeRequest`，唯一入口是：
 
 ```python
-@dataclass(frozen=True)
-class AgentMessage:
-    role: Literal["system", "user", "assistant", "tool"]
-    content: str = ""
-    name: str | None = None
-    tool_call_id: str | None = None
-    tool_calls: tuple["ToolCall", ...] = ()
-```
-
-为什么不直接传厂商字典：OpenAI、Ollama 和其他兼容服务的字段细节可能不同。业务层只依赖统一消息，Provider 再转换为厂商请求。
-
-四种角色的职责：
-
-- `system`：系统约束、工具行为和输出规范；
-- `user`：用户问题或格式修复提示；
-- `assistant`：模型文本，以及模型提出的工具调用；
-- `tool`：某次工具调用对应的观察结果，通过 `tool_call_id` 关联。
-
-### 3.2 ToolSpec：给模型看的工具说明
-
-```python
-@dataclass(frozen=True)
-class ToolSpec:
-    name: str
-    description: str
-    parameters: dict[str, Any]
-    access: Literal["read", "write"] = "read"
-```
-
-`parameters` 使用 JSON Schema（JSON 结构约束）。例如知识库工具：
-
-```python
-ToolDefinition(
-    name="knowledge_search",
-    description="检索项目知识库并返回带来源的技术证据。",
-    parameters={
-        "type": "object",
-        "properties": {
-            "query": {"type": "string"},
-            "limit": {"type": "integer", "minimum": 1, "maximum": 10},
-            "min_score": {"type": "number", "minimum": 0, "maximum": 1},
-        },
-        "required": ["query"],
-        "additionalProperties": False,
-    },
+result = await AgentRuntime(provider=provider).execute(
+    request,
+    tool_executor=execute_tool,
 )
 ```
 
-描述告诉模型何时使用，Schema 告诉模型如何传参，`access` 则提供后端不可绕过的权限标记。
+Runtime（运行时）只保留两种模式：
 
-### 3.3 ToolCall：模型提出的动作
+| 模式 | 是否有工具 | 模型回合 | 使用场景 |
+| --- | --- | --- | --- |
+| `agent` | 只读工具 | 最多多轮 | `ChatAgent` |
+| `model_task` | 禁止工具 | 一轮 | 简历、面试评估、通知、Reflection（反思）、RAG 查询改写 |
 
-```python
-@dataclass(frozen=True)
-class ToolCall:
-    id: str
-    name: str
-    arguments: dict[str, Any]
-```
+Interview State Machine（面试状态机）不属于 Runtime 模式。状态机由 `InterviewWorkflow` 与 `engine.py` 管理，模型只执行其中一个结构化任务。
 
-`id` 很重要，因为一次模型回合可以提出多个调用。工具观察必须精确关联到原调用，不能只靠工具名猜测。
+## 2. 核心数据契约
 
-### 3.4 ModelTurn：标准化模型回合
+### 2.1 RuntimeRequest（运行请求）
 
 ```python
 @dataclass(frozen=True)
-class ModelTurn:
-    content: str = ""
-    tool_calls: tuple[ToolCall, ...] = ()
-    finish_reason: str = "stop"
-    provider: str | None = None
-    model: str | None = None
-```
-
-Provider 无论返回原生 `tool_calls`，还是 JSON 动作文本，最终都要归一化成 `ModelTurn`。Runtime 因此不关心模型厂商。
-
-## 4. AgentContext 与 AgentPolicy
-
-源码位于 [backend/app/agents/runtime/base.py](../../backend/app/agents/runtime/base.py)。
-
-```python
-@dataclass(frozen=True)
-class AgentContext:
-    provider: LLMProvider
+class RuntimeRequest:
+    run_key: str
     request_id: str
+    workflow: str
+    component: str
     assistant_type: str
-    metadata: dict[str, Any] = field(default_factory=dict)
-
-@dataclass(frozen=True)
-class AgentPolicy:
-    mode: Literal["autonomous", "state_machine", "structured"]
-    max_model_rounds: int = 4
-    max_tool_calls: int = 6
-    tool_timeout_seconds: float = 30.0
-    tool_result_char_limit: int = 12_000
+    mode: Literal["agent", "model_task"]
+    messages: tuple[AgentMessage, ...]
+    tools: tuple[ToolSpec, ...] = ()
+    response_schema: dict | None = None
+    policy: RuntimePolicy = RuntimePolicy()
+    recorder: RuntimeRecorder | None = None
+    model_options: dict = field(default_factory=dict)
 ```
 
-`AgentContext` 保存一次请求的 Provider、请求标识和审计上下文。`AgentPolicy` 保存不能交给 Prompt 保证的硬限制。
+字段分为四组：
 
-为什么限制必须写在代码中：Prompt 只能影响模型意愿，不能阻止异常模型无限调用、构造超大结果或长时间占用连接。真正的资源边界必须由 Runtime 计数和超时。
+- 定位：`run_key/request_id/workflow/component/assistant_type`；
+- 执行：`mode/messages/tools/response_schema`；
+- 安全：`policy`；
+- 可观测性：`recorder`。
 
-## 5. Agent 定义为什么很薄
+`run_key` 是整个工作流的一次运行身份；`request_id` 关联入口请求；`component` 表示当前步骤，如 `chat_agent` 或 `resume_scoring_task`。Reflection（反思）复用同一个工作流 run，而不是再建一条互不关联的 run。
 
-结构化 Agent 通常只声明配置。例如简历评分 Agent：
+### 2.2 Message（消息）、Turn（模型回合）与 ToolCall（工具调用）
 
 ```python
-class ResumeScoringAgent:
-    agent_name = "resume_scorer"
-    assistant_type = "resume_assistant"
-    runtime_owned = True
-    runtime_mode = "structured"
-    system_template_id = "resume/score"
-    temperature = 0.1
-    max_tokens = 1600
+AgentMessage(
+    role="tool",
+    name="job_search",
+    tool_call_id="call-2",
+    content="{...}",
+)
+
+ToolCall(
+    id="call-2",
+    name="job_search",
+    arguments={"city": "北京", "keyword": "Python 实习"},
+)
+
+ModelTurn(
+    content="",
+    tool_calls=(call,),
+    finish_reason="tool_calls",
+)
 ```
 
-这里没有直接调用 Provider。`runtime_owned = True` 表示调用权交给 `AgentRunner.run`。这样做有三个好处：
+`ModelTurn` 是 Provider（模型供应器）归一化后的单轮结果。Runtime 不需要知道上游是 OpenAI Compatible（OpenAI 兼容协议）还是 JSON Action Protocol（JSON 行动协议）。
 
-1. 所有模型节点使用相同的错误和追踪协议；
-2. 业务 Agent 不再各自复制 Provider 调用代码；
-3. 可以用架构测试禁止 Service 绕过 Runtime 调用 `provider.generate`。
-
-聊天自主模式不会只调用 `run`，而是由 `ChatService` 直接调用 `execute`，因为它还要传入动态工具集合和工具执行器。
-
-## 6. execute 主循环逐步拆解
-
-下面是 [runner.py](../../backend/app/agents/runtime/runner.py) 的核心逻辑简化版：
+### 2.3 ToolObservation（工具观察）为什么必须用 call_id
 
 ```python
-visible_tools = [tool for tool in tools if tool.access == "read"]
-conversation = list(messages)
-
-for round_index in range(1, policy.max_model_rounds + 1):
-    turn = await provider.complete(
-        conversation,
-        tools=visible_tools,
-        response_schema=response_schema,
-    )
-
-    if not turn.tool_calls:
-        return final_result(turn.content)
-
-    conversation.append(
-        AgentMessage(role="assistant", tool_calls=turn.tool_calls)
-    )
-
-    for call in turn.tool_calls:
-        error = validate(call)
-        observation = error_observation(error) if error else await execute(call)
-        conversation.append(
-            AgentMessage(
-                role="tool",
-                name=call.name,
-                tool_call_id=call.id,
-                content=json.dumps(observation),
-            )
-        )
+ToolObservation(
+    call_id="call-2",
+    tool_name="job_search",
+    status="completed",
+    model_content='{"jobs":[...]}',
+    safe_summary={"jobs_count": 5, "source": "database"},
+)
 ```
 
-### 6.1 第一步：只暴露 read（只读）工具
+工具名不是一次调用的身份。模型可以连续两次调用 `job_search`，第一次查北京、第二次查上海。如果只使用 `tool_results[tool_name]`，后一次会覆盖前一次。当前实现以 `call_id` 保存每次观察，并提供：
 
 ```python
-visible_tools = [tool for tool in (tools or []) if tool.access == "read"]
+result.observations.all("job_search")
+result.observations.latest("job_search")
+result.observations.latest_payloads()  # 仅供需要“每工具最新结果”的响应层
 ```
 
-写工具甚至不会进入模型可见清单。模型若凭空编造写工具名，只会得到 `unknown_or_unavailable_tool`，后端不会执行。
+模型回灌也携带 `tool_call_id`，这样 Provider 能把工具结果关联到正确动作。
 
-### 6.2 第二步：调用 Provider.complete
+## 3. Payload（载荷）的完整变化
 
-Runtime 传入完整对话和工具清单。返回结果统一为 `ModelTurn`，因此后续分支只判断“有无工具调用”。
+假设用户输入“查北京 Java 实习”。
 
-### 6.3 第三步：没有工具调用就是 final（最终答案）
+### 3.1 HTTP Payload（HTTP 载荷）
 
-如果 `turn.tool_calls` 为空且文本非空，运行正常结束。如果文本为空，则以 `empty_response` 结束，业务层可以生成受控 fallback（降级答案）。
+```json
+{
+  "message": "查北京 Java 实习",
+  "session_id": null,
+  "action": "send"
+}
+```
 
-### 6.4 第四步：校验并顺序执行工具
+Router（接口）使用 Pydantic API Model（接口模型）校验后，单独传入可信的认证 `user_id`。模型不能从请求正文伪造用户身份。
 
-Runtime 校验：
-
-- 工具是否存在且在本次可见范围；
-- 工具是否只读；
-- 必填参数是否存在；
-- 是否出现 Schema 外参数；
-- 参数基础类型是否匹配；
-- 工具调用总数是否超过上限。
-
-当前实现按模型给出的顺序执行多个工具，原因是多个 Handler（处理器）可能共享同一个 SQLAlchemy Session（数据库会话）。盲目并发可能导致事务状态冲突。
-
-### 6.5 第五步：工具超时和异常也是 observation
+### 3.2 Runtime Payload（运行载荷）
 
 ```python
-try:
-    observation = await asyncio.wait_for(
-        tool_executor(call),
-        timeout=policy.tool_timeout_seconds,
-    )
-except TimeoutError:
-    observation = {"ok": False, "error": "tool_timeout"}
-except Exception as exc:
-    observation = {
-        "ok": False,
-        "error": "tool_execution_error",
-        "error_type": type(exc).__name__,
-    }
+RuntimeRequest(
+    run_key="chat-...",
+    workflow="chat",
+    component="chat_agent",
+    mode="agent",
+    messages=(system_message, user_message),
+    tools=(resume_profile_spec, job_search_spec),
+    policy=RuntimePolicy(max_model_rounds=4, max_tool_calls=6),
+)
 ```
 
-为什么不立即把异常抛给用户：工具失败本身也是模型下一步需要知道的事实。模型可以根据安全错误选择解释限制、改用另一个只读工具或给出不依赖该工具的答案。
+`ChatRoutePolicy` 只把当前意图允许的工具放进 `tools`，不是把全局工具全部给模型。
 
-### 6.6 第六步：裁剪工具结果
-
-```python
-serialized = json.dumps(observation, ensure_ascii=False)
-content = serialized[: policy.tool_result_char_limit]
-```
-
-工具原始结果可能很大。限制注入字符数可以控制上下文成本，并降低检索内容挤掉 system prompt（系统提示词）的风险。
-
-## 7. 两类 Provider 工具协议
-
-### 7.1 OpenAI 兼容原生协议
-
-[OpenAICompatibleProvider](../../backend/app/core/providers/openai_compatible_provider.py) 发送：
+### 3.3 OpenAI Compatible Payload（OpenAI 兼容载荷）
 
 ```json
 {
   "model": "qwen-plus",
   "messages": [
     {"role": "system", "content": "..."},
-    {"role": "user", "content": "讲一下 JVM 内存模型"}
+    {"role": "user", "content": "..."}
   ],
   "tools": [
     {
       "type": "function",
       "function": {
-        "name": "knowledge_search",
-        "description": "检索项目知识库并返回带来源的技术证据。",
-        "parameters": {"type": "object", "properties": {}}
+        "name": "job_search",
+        "description": "根据岗位关键词、城市、经验和技能检索公开岗位。",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "keyword": {"type": ["string", "null"]},
+            "city": {"type": ["string", "null"]}
+          },
+          "additionalProperties": false
+        }
       }
     }
   ],
-  "tool_choice": "auto"
+  "tool_choice": "auto",
+  "stream": false
 }
 ```
 
-Provider 从响应的 `message.tool_calls` 读取工具名和 JSON 参数，再生成统一 `ToolCall`。
+模型只返回“建议调用”。它没有 Python 函数句柄、数据库 Session（会话）或网络凭据。
 
-### 7.2 JSON action（JSON 动作）降级协议
+### 3.4 Model Action Payload（模型行动载荷）
 
-不支持原生工具调用的 Provider 使用 [LLMProvider.complete](../../backend/app/core/providers/base.py) 构造严格协议：
-
-```json
-{"type":"tool_calls","calls":[{"id":"call-1","name":"knowledge_search","arguments":{"query":"JVM 内存模型"}}]}
-```
-
-结束时返回：
+原生工具调用会被解析为：
 
 ```json
-{"type":"final","content":"根据检索片段，JVM 内存区域可以分为……"}
+{
+  "id": "call-2",
+  "name": "job_search",
+  "arguments": {"keyword": "Java 实习", "city": "北京"}
+}
 ```
 
-如果 JSON 无法解析，Provider 返回 `finish_reason="invalid_action"`。Runtime 最多追加一次格式修复提示；第二次仍失败则以 `invalid_model_action` 结束，不再回退旧的“服务端预执行工具”链路。
+不支持原生工具调用的 Provider 使用统一 JSON Action Protocol（JSON 行动协议）：
 
-## 8. Fallback Provider 为什么要固定模型
+```json
+{"type":"tool_calls","calls":[{"id":"call-2","name":"job_search","arguments":{"city":"北京"}}]}
+```
 
-工具循环不是相互独立的单轮请求。第二轮模型必须理解第一轮自己生成的 `tool_call_id` 和工具观察。如果第一轮使用模型 A，第二轮突然切换到模型 B，可能出现协议风格、上下文理解和工具调用 id 不一致。
+或：
 
-因此 [FallbackProvider](../../backend/app/core/providers/fallback_provider.py) 使用 `run_id` 记录本次运行首次成功的 Provider：
+```json
+{"type":"final","content":"最终回答"}
+```
+
+### 3.5 Observation Payload（观察载荷）
+
+工具执行得到业务字典后，Runtime 产生两份内容：
+
+- `model_content`：最多 12,000 字符，作为下一轮 `role=tool` 消息；
+- `safe_summary`：只含计数、来源、状态和截断原因，用于 Trace。
+
+这两份不能混用。模型需要足够证据才能回答；审计表不应保存完整简历、职位描述或大段检索文本。
+
+### 3.6 SSE Payload（服务器发送事件载荷）
+
+```text
+start -> delta -> delta -> ... -> end
+```
+
+`end.metadata.runtime_trace` 只包含公开步骤：
+
+```json
+{
+  "runtime_trace": {
+    "run_key": "chat-...",
+    "status": "completed",
+    "finish_reason": "stop",
+    "steps": [
+      {"sequence":1,"component":"chat_route_policy","kind":"routing","status":"completed"},
+      {"sequence":2,"component":"chat_agent","kind":"model","status":"completed","duration_ms":320},
+      {"sequence":3,"component":"chat_agent","kind":"tool_call","tool_name":"job_search","status":"completed"},
+      {"sequence":4,"component":"chat_agent","kind":"tool_result","tool_name":"job_search","status":"completed"}
+    ]
+  }
+}
+```
+
+当前 `delta` 是完整结果得到后的分块发送，不声称是上游 Token Streaming（词元级流式生成）。
+
+## 4. Loop（循环）到底在哪里
+
+循环只在 [AgentRuntime.execute](../../backend/app/agent_runtime/runtime.py) 中。简化后的等价逻辑：
+
+```python
+conversation = list(request.messages)
+observations = []
+
+for round_index in range(1, max_rounds + 1):
+    turn = await provider.complete(conversation, tools=visible_tools)
+    record_model_step(turn)
+
+    if not turn.tool_calls:
+        return RuntimeResult(content=turn.content, observations=observations)
+
+    conversation.append(
+        AgentMessage(role="assistant", tool_calls=turn.tool_calls)
+    )
+
+    for call in turn.tool_calls:           # 按模型顺序执行
+        validate_name_access_and_arguments(call)
+        raw = await asyncio.wait_for(executor(call), timeout=30)
+        observation = build_observation(call.id, call.name, raw)
+        observations.append(observation)
+        conversation.append(
+            AgentMessage(
+                role="tool",
+                name=call.name,
+                tool_call_id=call.id,
+                content=observation.model_content,
+            )
+        )
+```
 
 ```mermaid
-flowchart LR
-  R1["Run 第 1 轮"] --> A{"Provider A 成功？"}
-  A -->|是| PIN["固定 Provider A"]
-  A -->|否| B["尝试 Provider B"]
-  B --> PIN2["固定 Provider B"]
-  PIN --> R2["后续所有回合继续 A"]
-  PIN2 --> R3["后续所有回合继续 B"]
+flowchart TD
+  S[开始一轮] --> M[provider.complete]
+  M --> V{动作有效?}
+  V -->|格式错误且未修复| FIX[加入格式修复消息]
+  FIX --> M
+  V -->|再次错误| BAD[invalid_model_action]
+  V -->|最终文本| SCHEMA{需要 Schema?}
+  SCHEMA -->|合法| DONE[返回 RuntimeResult]
+  SCHEMA -->|非法| INVALID[invalid_structured_response]
+  V -->|ToolCall| LIMIT{次数超限?}
+  LIMIT -->|是| STOP[limit_exceeded]
+  LIMIT -->|否| CHECK[工具名 / 权限 / 参数校验]
+  CHECK --> EXEC[顺序执行或生成安全错误观察]
+  EXEC --> OBS[追加 role=tool 消息]
+  OBS --> M
 ```
 
-固定之后若该 Provider 在中途失败，运行会明确失败，而不是偷偷切换模型破坏工具上下文。
+“工具结果如何传递”的答案就是：`handler dict -> JSON 字符串 -> ToolObservation -> AgentMessage(role="tool", tool_call_id=...) -> 下一次 provider.complete(messages)`。
 
-## 9. 工具从定义到执行
+## 5. 工具定义与双重权限校验
 
-工具有四层：
+`ToolDefinition` 是运行事实来源：
 
-```mermaid
-flowchart LR
-  D["ToolDefinition 工具定义"] --> S["ToolSpec 模型规格"]
-  S --> C["ToolCall 模型调用"]
-  C --> R["Runtime 校验"]
-  R --> X["ChatToolExecutor"]
-  X --> B["业务 Service / Repository"]
-  B --> O["Observation"]
+```python
+@dataclass(frozen=True)
+class ToolDefinition:
+    name: str
+    skill_slug: str
+    runtime_kind: str
+    allowed_intents: tuple[str, ...]
+    handler_name: str
+    description: str
+    input_schema: dict
+    access_level: str = "read"
+    summarizer: ToolSummarizer = summarize_tool_result
 ```
 
-以 `knowledge_search` 为例：
+权限有两层：
 
-1. [skills_registry.py](../../backend/app/agents/skills_registry.py) 定义名称、描述、Schema、意图范围和 Skill 契约。
-2. `tool_specs_for_names` 把定义转换为模型可见的 `ToolSpec`。
-3. 模型生成 `ToolCall`。
-4. Runtime 校验调用。
-5. [chat_tool_service.py](../../backend/app/services/chat_tool_service.py) 把调用转给 `KnowledgeRagService`。
-6. 检索结果作为 observation 回灌。
+1. `ChatRoutePolicy` 根据意图计算可见工具，控制模型“看见什么”；
+2. Runtime 与 `ToolRegistry.run_many` 再校验 `access_level`、意图和 Handler（处理器），控制“实际能执行什么”。
 
-当前可自主选择的工具：
+Prompt（提示词）只能提示模型，不是安全边界。即使模型凭空返回一个工具名，Runtime 也会生成 `unknown_or_unavailable_tool` 观察；写工具会得到 `write_tool_forbidden`。
 
-| 工具 | 作用 | 是否产生副作用 |
+当前自主只读工具：
+
+| 工具 | 读取内容 | 典型意图 |
 | --- | --- | --- |
-| `resume_profile` | 读取默认简历画像和评分摘要 | 否 |
-| `resume_optimization_report` | 读取已有优化报告 | 否 |
-| `job_search` | 检索公开岗位并生成匹配解释 | 否 |
-| `application_list` | 读取本地投递记录 | 否 |
-| `knowledge_search` | 检索技术知识库 | 否 |
-| `news_search` | 检索公开新闻 | 否 |
+| `resume_profile` | 已解析简历摘要 | 岗位、简历、面试、辅导 |
+| `resume_optimization_report` | 已存在优化报告 | 简历、面试、辅导 |
+| `job_search` | 公开岗位 | 岗位、面试 |
+| `application_list` | 本地投递记录 | 投递跟踪 |
+| `knowledge_search` | PostgreSQL + Qdrant 知识证据 | 技术辅导、简历、面试 |
+| `news_search` | 公开新闻 | 职业辅导 |
 
-`assistant_memory` 标记为 `automatic_context=True`，由 Service 自动注入，不允许模型主动调用。这样避免把长期记忆伪装成一个可以任意读取的工具。
+`assistant_memory` 是 Automatic Context（自动上下文），`selectable=False`，不会伪装成模型主动调用的工具。`SKILL.md` 是教学和 Prompt 契约，运行权限仍由 Python `ToolDefinition` 决定。
 
-## 10. 运行审计如何实现
+## 6. 参数、超时与上限
 
-Runtime 从 `AgentContext.metadata["run_recorder"]` 取得记录器。开始时创建 `agent_runs`，每次模型、工具调用、工具结果和校验生成一条 `agent_steps`，结束时更新状态。
+默认 `RuntimePolicy`：
+
+```python
+RuntimePolicy(
+    max_model_rounds=4,
+    max_tool_calls=6,
+    tool_timeout_seconds=30.0,
+    tool_result_char_limit=12_000,
+)
+```
+
+Runtime 校验：必填字段、未知字段、常用 JSON 类型、枚举、字符串长度、数字范围和数组元素类型。校验失败、未知工具、超时或 Handler 异常不会伪装成成功，而是转成安全 Observation（观察），允许模型解释失败或改用已有信息。
+
+多个 ToolCall（工具调用）按模型给出的顺序执行。原因是聊天工具共享同一业务数据库 Session（会话），并行执行会造成事务与连接线程安全问题。将来若并行，需要每个工具独立 Session、独立超时和确定性结果排序。
+
+## 7. Provider（模型供应器）统一
+
+业务可见接口只有：
+
+```python
+await provider.complete(
+    messages,
+    tools=None,
+    response_schema=None,
+    run_id=run_key,
+)
+```
+
+### OpenAI Compatible（OpenAI 兼容）
+
+`OpenAICompatibleProvider` 发送原生 `tools/tool_choice`，解析响应中的 `message.tool_calls`；结构化任务发送 `response_format.json_schema`。
+
+### JSON Action Protocol（JSON 行动协议）
+
+基础 Provider 把工具清单和严格行动格式加入 System Prompt（系统提示词），再把文本解析成 `ModelTurn`。格式错误由 Runtime 允许一次修复；第二次仍错误以 `invalid_model_action` 结束，不回到旧的“后端先执行工具”逻辑。
+
+### Fallback Provider（降级供应器）
+
+Fallback 在一个 `run_id` 首次成功后固定 Provider。工具循环中途切换模型会丢失风格、上下文解释和原生工具协议差异，因此同一 run 不允许无提示漂移。空响应也算失败，会继续尝试下一个 Provider。
+
+## 8. Trace（运行轨迹）怎样落库
+
+Workflow（工作流）创建一条 `agent_runs`，Runtime 与规则节点共享一个递增序号写 `agent_steps`：
 
 ```mermaid
-sequenceDiagram
-  participant R as AgentRunner
-  participant REC as SqlAgentRunRecorder
-  participant DB as PostgreSQL
-
-  R->>REC: start(run_key, workflow, user_id)
-  REC->>DB: INSERT agent_runs
-  R->>REC: record_step(model)
-  REC->>DB: INSERT agent_steps sequence=1
-  R->>REC: record_step(tool_call)
-  REC->>DB: INSERT agent_steps sequence=2
-  R->>REC: record_step(tool_result)
-  REC->>DB: INSERT agent_steps sequence=3
-  R->>REC: finish(status, provider, model)
-  REC->>DB: UPDATE agent_runs
+erDiagram
+  AGENT_RUNS ||--o{ AGENT_STEPS : contains
+  AGENT_RUNS {
+    uuid id
+    string run_key
+    string request_id
+    string workflow
+    string assistant_type
+    string status
+    string provider
+    string model
+    jsonb safe_metadata
+  }
+  AGENT_STEPS {
+    uuid run_id
+    int sequence
+    string component
+    string kind
+    string status
+    string tool_name
+    int duration_ms
+    jsonb input_summary
+    jsonb output_summary
+    string error_code
+  }
 ```
 
-安全摘要会过滤 `prompt`、`messages`、`resume_text`、`raw_jd` 和 `content` 等字段。工具参数只记录键名，列表只记录数量，嵌套对象只记录有限键名。
+Trace 失败会回滚自身并禁用记录，但不会让业务请求失败。记录内容刻意不包含：完整 Prompt、完整简历、完整职位描述、工具原始大结果、密钥或隐藏推理。
 
-记录器自身失败时会回滚并禁用本次记录，不让审计故障破坏主业务。这是 observability（可观测性）不能反向影响 availability（可用性）的设计。
+## 9. 如何新增一个只读工具
 
-## 11. 一次知识库工具调用示例
+1. 在 `RUNTIME_TOOL_DEFINITIONS` 增加名称、描述、输入 Schema、意图范围和摘要器；
+2. 在 `features/chat/tools.py` 实现 Handler；
+3. 将工具放入明确的 `INTENT_TOOL_SCOPES`；
+4. 更新对应 `SKILL.md`，但不要用 Markdown 授权；
+5. 测试合法调用、未知参数、错误意图、超时、重复调用和摘要脱敏；
+6. 确认前端只展示真实 `runtime_trace`。
 
-假设模型第一轮返回：
+如果工具会写数据库、发消息、创建任务或产生费用，不应加入 ChatAgent。为它提供显式 API 与确定性 Service（服务）。
 
-```json
-{
-  "type": "tool_calls",
-  "calls": [
-    {
-      "id": "call-knowledge-1",
-      "name": "knowledge_search",
-      "arguments": {"query": "JVM 内存模型", "limit": 5}
-    }
-  ]
-}
+## 10. 推荐调试和测试
+
+```powershell
+cd backend
+pytest tests/agents/test_unified_agent_runtime.py -q
+pytest tests/provider/test_native_tool_calling.py -q
+pytest tests/provider/test_fallback_provider.py -q
+pytest tests/skills/test_runtime_skill_registry.py -q
+pytest tests/quality/test_unified_runtime_boundary.py -q
 ```
 
-工具执行后，Runtime 追加：
-
-```json
-{
-  "role": "tool",
-  "name": "knowledge_search",
-  "tool_call_id": "call-knowledge-1",
-  "content": "{\"total\":3,\"hits\":[...],\"retrieval_sufficient\":true}"
-}
-```
-
-模型第二轮不需要重新猜测检索结果，而是直接基于这条观察生成 final（最终答案）。这正是“模型自主工具调用”和“后端预先拼接 tool_context”的关键区别。
-
-## 12. 当前实现限制
-
-- JSON Schema 校验目前覆盖必填字段、未知字段和基础类型；`minimum`、`maximum` 等完整 Schema 约束主要由工具内部归一化继续保证，可考虑引入标准校验器统一处理。
-- `response_schema` 已进入接口，但部分结构化节点仍通过 Prompt 约束、`extract_json_object` 和业务归一化实现，尚未全部使用 Provider 原生结构化输出。
-- 工具结果按工具名存入 `tool_results`；同一工具在一次运行中多次调用时，最终映射只保留最后一次结果，而 step 审计仍保留每一次调用。
-- 当前 `stream` 对 Runtime-owned Agent（由运行时托管的 Agent）是在完整结果生成后分块输出，并非原生逐 Token（词元）转发。
-- 多工具顺序执行保证数据库会话安全，但延迟会随工具数量线性增长。
-
-## 13. 推荐调试顺序
-
-遇到工具没有调用时，按下面顺序检查：
-
-1. Planner 识别出的 `intent（意图）` 是否正确；
-2. `turn.tools` 是否包含目标工具；
-3. `tool_specs_for_names` 是否生成规格；
-4. Provider 是否返回 `tool_calls` 或合法 JSON 动作；
-5. Runtime step 是否出现 `unknown_or_unavailable_tool` 或 `invalid_tool_arguments`；
-6. Handler 是否注册到 `ChatToolExecutor.registry`；
-7. 工具 observation 是否被截断或返回错误；
-8. 模型第二轮是否根据 observation 生成 final。
-
-对应测试入口：
-
-- [test_unified_agent_runtime.py](../../backend/tests/agents/test_unified_agent_runtime.py)
-- [test_chat_autonomous_tools.py](../../backend/tests/chat/test_chat_autonomous_tools.py)
-- [test_native_tool_calling.py](../../backend/tests/provider/test_native_tool_calling.py)
-- [test_unified_runtime_boundary.py](../../backend/tests/quality/test_unified_runtime_boundary.py)
+重点观察：模型回合数、`call_id`、工具消息的 `tool_call_id`、错误 Observation（观察）、`finish_reason` 与数据库 step 序号，而不是模型“看起来聪明不聪明”。

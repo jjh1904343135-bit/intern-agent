@@ -1,9 +1,9 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import httpx
 import pytest
 
-from app.tools.embeddings.dashscope_adapter import DashScopeEmbeddingClient, EmbeddingProviderError, EmbeddingProviderNotConfigured
+from app.integrations.embeddings.dashscope import DashScopeEmbeddingClient, EmbeddingProviderError, EmbeddingProviderNotConfigured
 
 
 def test_dashscope_embedding_requires_api_key() -> None:
@@ -39,7 +39,7 @@ def test_dashscope_embedding_uses_dashscope_native_payload(monkeypatch: pytest.M
             captured["json"] = json
             return FakeResponse()
 
-    monkeypatch.setattr("app.tools.embeddings.dashscope_adapter.httpx.Client", FakeClient)
+    monkeypatch.setattr("app.integrations.embeddings.dashscope.httpx.Client", FakeClient)
 
     client = DashScopeEmbeddingClient(api_key="sk-test", base_url="https://dashscope.example/", model="text-embedding-v4", dimensions=1024)
     vectors = client.embed_texts(["JVM memory model", "Redis speed"])
@@ -77,7 +77,7 @@ def test_dashscope_embedding_surfaces_business_error_body(monkeypatch: pytest.Mo
         def post(self, *args, **kwargs) -> FakeResponse:
             return FakeResponse()
 
-    monkeypatch.setattr("app.tools.embeddings.dashscope_adapter.httpx.Client", FakeClient)
+    monkeypatch.setattr("app.integrations.embeddings.dashscope.httpx.Client", FakeClient)
     client = DashScopeEmbeddingClient(api_key="sk-test", base_url="https://dashscope.example", model="text-embedding-v4", dimensions=1024)
 
     with pytest.raises(EmbeddingProviderError, match="AccessDenied.Unpurchased"):
@@ -114,7 +114,7 @@ def test_dashscope_embedding_splits_batch_when_connection_drops(monkeypatch: pyt
                 raise httpx.RemoteProtocolError("Server disconnected without sending a response.")
             return FakeResponse(texts)
 
-    monkeypatch.setattr("app.tools.embeddings.dashscope_adapter.httpx.Client", FakeClient)
+    monkeypatch.setattr("app.integrations.embeddings.dashscope.httpx.Client", FakeClient)
     client = DashScopeEmbeddingClient(api_key="sk-test", base_url="https://dashscope.example", model="text-embedding-v4", dimensions=1024)
 
     vectors = client.embed_texts(["JVM memory model", "Redis speed"])
@@ -151,8 +151,8 @@ def test_dashscope_embedding_retries_single_text_network_error(monkeypatch: pyte
                 raise httpx.RemoteProtocolError("Server disconnected without sending a response.")
             return FakeResponse()
 
-    monkeypatch.setattr("app.tools.embeddings.dashscope_adapter.httpx.Client", FakeClient)
-    monkeypatch.setattr("app.tools.embeddings.dashscope_adapter.time.sleep", lambda seconds: None)
+    monkeypatch.setattr("app.integrations.embeddings.dashscope.httpx.Client", FakeClient)
+    monkeypatch.setattr("app.integrations.embeddings.dashscope.time.sleep", lambda seconds: None)
     client = DashScopeEmbeddingClient(api_key="sk-test", base_url="https://dashscope.example", model="text-embedding-v4", dimensions=1024)
 
     vectors = client.embed_texts(["JVM memory model"])

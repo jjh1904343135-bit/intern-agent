@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import pytest
 
-from app.agents.interview.evaluator import InterviewAnswerEvaluationService
-from app.agents.interview.models import AnswerSignals, EvaluationState
+from app.features.interviews.evaluation_task import InterviewAnswerEvaluationTask
+from app.features.interviews.state_models import AnswerSignals, EvaluationState
 from app.core.settings import settings
 
 from tests.interview.test_interview_session import _parse_sse_events, _prepare_user_and_job, client
@@ -60,7 +60,7 @@ def test_probe_question_becomes_next_evaluation_target(monkeypatch) -> None:
             return _decision(next_action="ask_probe", prompt="你刚才提到 Java 项目，请补充一个具体场景、你的动作和结果。")
         return _decision(next_action="ask_main_question", prompt="我们换一个方向：如果 Redis 缓存击穿，你会如何设计保护方案？", difficulty=3)
 
-    monkeypatch.setattr(InterviewAnswerEvaluationService, "evaluate", fake_evaluate)
+    monkeypatch.setattr(InterviewAnswerEvaluationTask, "evaluate", fake_evaluate)
 
     try:
         start_resp = client.post(
@@ -132,7 +132,7 @@ def test_stream_end_metadata_contains_react_control_fields(monkeypatch) -> None:
     async def fake_evaluate(self, *, planned_question, **kwargs):
         return _decision(next_action="ask_main_question", prompt="下一题：请说明你如何定位一个慢 SQL 问题。", difficulty=3)
 
-    monkeypatch.setattr(InterviewAnswerEvaluationService, "evaluate", fake_evaluate)
+    monkeypatch.setattr(InterviewAnswerEvaluationTask, "evaluate", fake_evaluate)
 
     try:
         start_resp = client.post(

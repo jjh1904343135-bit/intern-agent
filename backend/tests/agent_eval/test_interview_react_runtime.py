@@ -3,10 +3,10 @@ from __future__ import annotations
 import asyncio
 import json
 
-from app.agents.interview.evaluator import InterviewAnswerEvaluationService
-from app.agents.interview.models import AnswerSignals, EvaluationState
-from app.agents.interview.runtime import MAX_MAIN_QUESTIONS, process_answer_with_llm
-from app.core.providers.base import LLMProvider
+from app.features.interviews.evaluation_task import InterviewAnswerEvaluationTask
+from app.features.interviews.state_models import AnswerSignals, EvaluationState
+from app.features.interviews.engine import MAX_MAIN_QUESTIONS, process_answer_with_llm
+from app.agent_runtime.providers.base import LLMProvider
 
 
 class JsonProvider(LLMProvider):
@@ -18,7 +18,7 @@ class JsonProvider(LLMProvider):
     def configured(self) -> bool:
         return True
 
-    async def generate(self, prompt: str, **kwargs) -> str:
+    async def _generate_text(self, prompt: str, **kwargs) -> str:
         return json.dumps(
             {
                 "answer_signals": {
@@ -61,7 +61,7 @@ class JsonProvider(LLMProvider):
 
 def test_llm_evaluation_can_lower_scores() -> None:
     decision = asyncio.run(
-        InterviewAnswerEvaluationService(provider=JsonProvider()).evaluate(
+        InterviewAnswerEvaluationTask(provider=JsonProvider()).evaluate(
             answer="做过。",
             planned_question={"id": "q-1", "skill_tag": "项目经历", "ideal_signals": ["结果"]},
             job_profile={"title": "产品经理实习生"},
@@ -104,7 +104,7 @@ def test_hidden_main_question_limit_forces_summary(monkeypatch) -> None:
             },
         }
 
-    monkeypatch.setattr(InterviewAnswerEvaluationService, "evaluate", fake_evaluate)
+    monkeypatch.setattr(InterviewAnswerEvaluationTask, "evaluate", fake_evaluate)
     ledger = [
         {
             "id": f"q-{index}",

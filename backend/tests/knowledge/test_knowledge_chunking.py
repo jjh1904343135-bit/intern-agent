@@ -4,7 +4,7 @@ from pathlib import Path
 
 from docx import Document
 
-from app.services.knowledge_ingestion import chunk_interview_notes, extract_docx_paragraphs, extract_knowledge_paragraphs
+from app.features.knowledge.ingestion import chunk_interview_notes, extract_docx_paragraphs, extract_knowledge_paragraphs
 
 
 def test_extract_docx_paragraphs_reads_non_empty_text(tmp_path: Path) -> None:

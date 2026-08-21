@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from app.repositories.application_repository import ApplicationRepository
+from app.features.applications.repository import ApplicationRepository
 
 
 class _FakeSession:

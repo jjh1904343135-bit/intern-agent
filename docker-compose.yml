@@ -34,7 +34,7 @@
     container_name: intern-agent-worker
     env_file:
       - .env
-    command: ["python", "-m", "app.tasks.resume_tasks"]
+    command: ["python", "-m", "app.features.resumes.worker"]
     volumes:
       - runtime_data:/app/runtime
       - ./file:/app/file:ro
@@ -53,7 +53,7 @@
     container_name: intern-agent-notification-worker
     env_file:
       - .env
-    command: ["python", "-m", "app.tasks.telegram_tasks"]
+    command: ["python", "-m", "app.features.telegram.worker"]
     volumes:
       - runtime_data:/app/runtime
     depends_on:

@@ -30,8 +30,8 @@ This skill has no application-data Python script. Use worker functions, API chec
 
 Use the worker functions from the API container:
 ```powershell
-docker compose exec api python -c "from app.tasks.telegram_tasks import poll_telegram_updates_once; print(poll_telegram_updates_once())"
-docker compose exec api python -c "from app.tasks.telegram_tasks import run_proactive_notifications_once; print(run_proactive_notifications_once(force=True))"
+docker compose exec api python -c "from app.features.telegram.worker import poll_telegram_updates_once; print(poll_telegram_updates_once())"
+docker compose exec api python -c "from app.features.telegram.worker import run_proactive_notifications_once; print(run_proactive_notifications_once(force=True))"
 curl http://localhost:8000/api/v1/telegram/status -H "Authorization: Bearer <access_token>"
 curl -X POST http://localhost:8000/api/v1/telegram/bind-code -H "Authorization: Bearer <access_token>"
 ```
@@ -66,7 +66,7 @@ Explain chat as: web bind code -> Telegram `/bind CODE` -> sticky `chat_session_
 ```powershell
 python -m pytest backend/tests/telegram -q
 python -m compileall -q backend/app
-docker compose exec api python -c "from app.tasks.telegram_tasks import run_proactive_notifications_once; print(run_proactive_notifications_once(force=True))"
+docker compose exec api python -c "from app.features.telegram.worker import run_proactive_notifications_once; print(run_proactive_notifications_once(force=True))"
 cd frontend
 npm test
 ```

@@ -6,15 +6,16 @@ from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 from sqlalchemy import text
+from app.agent_runtime import ModelTurn
 
 from app.core.database import session_local
 
-from app.repositories.notification_repository import NotificationEventRepository
-from app.services import proactive_notification_service as notification_module
-from app.services.proactive_notification_service import (
+from app.features.notifications.repository import NotificationEventRepository
+from app.features.notifications import proactive as notification_module
+from app.features.notifications.proactive import (
     ProactiveCandidate,
     ProactiveDecision,
-    ProactiveNotificationDecider,
+    NotificationDecisionTask,
     ProactiveNotificationService,
     ProactiveRuleGate,
     _decision_cooldown_hours,
@@ -31,9 +32,10 @@ class FakeProvider:
         self.response = response
         self.prompts: list[str] = []
 
-    async def generate(self, prompt: str, **kwargs):
+    async def complete(self, messages, **kwargs):
+        prompt = messages[-1].content
         self.prompts.append(prompt)
-        return json.dumps(self.response, ensure_ascii=False)
+        return ModelTurn(content=json.dumps(self.response, ensure_ascii=False), provider=self.name, model=self.model)
 
 
 def test_application_followup_candidate_uses_status_timestamp() -> None:
@@ -394,7 +396,7 @@ def test_service_uses_recorded_cooldown_before_llm_decision(monkeypatch) -> None
         name = "fake"
         model = "fake-model"
 
-        async def generate(self, prompt: str, **kwargs):
+        async def _generate_text(self, prompt: str, **kwargs):
             raise AssertionError("cooldown should block before LLM decision")
 
     event_repositories: list[FakeEventRepository] = []
@@ -645,8 +647,8 @@ def test_service_skips_accounts_outside_allowed_chat_ids(monkeypatch) -> None:
         name = "fake"
         model = "fake-model"
 
-        async def generate(self, prompt: str, **kwargs):
-            return json.dumps({"decision": "send", "reason": "test", "message": "test"})
+        async def complete(self, messages, **kwargs):
+            return ModelTurn(content=json.dumps({"decision": "send", "reason": "test", "message": "test"}), provider=self.name, model=self.model)
 
     monkeypatch.setattr(notification_module, "NotificationEventRepository", FakeEventRepository)
     monkeypatch.setattr(notification_module, "TelegramAccountRepository", FakeAccountRepository)
@@ -692,7 +694,7 @@ def test_llm_decider_requires_timestamped_send_or_skip() -> None:
             "cooldown_hours": 12,
         }
     )
-    decider = ProactiveNotificationDecider(provider=provider, timezone_name="Asia/Shanghai")
+    decider = NotificationDecisionTask(provider=provider, timezone_name="Asia/Shanghai")
 
     decision = asyncio.run(
         decider.decide(
@@ -715,10 +717,10 @@ def test_llm_decider_falls_back_to_skip_on_invalid_json() -> None:
         name = "fake"
         model = "fake-model"
 
-        async def generate(self, prompt: str, **kwargs):
-            return "not-json"
+        async def complete(self, messages, **kwargs):
+            return ModelTurn(content="not-json", provider=self.name, model=self.model)
 
-    decider = ProactiveNotificationDecider(provider=InvalidProvider(), timezone_name="Asia/Shanghai")
+    decider = NotificationDecisionTask(provider=InvalidProvider(), timezone_name="Asia/Shanghai")
     decision = asyncio.run(
         decider.decide(
             candidate=ProactiveCandidate(
@@ -738,4 +740,4 @@ def test_llm_decider_falls_back_to_skip_on_invalid_json() -> None:
     )
 
     assert decision.decision == "skip"
-    assert decision.reason == "llm_invalid_response"
+    assert decision.reason == "invalid_structured_response"

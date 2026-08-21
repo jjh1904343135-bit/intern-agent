@@ -4,9 +4,10 @@ from fastapi.testclient import TestClient
 from sqlalchemy import text
 
 from app.core.database import session_local
+from app.agent_runtime import ModelTurn
 from app.main import app
-from app.models.job import Job
-from app.repositories.resume_repository import ResumeRepository
+from app.features.jobs.model import Job
+from app.features.resumes.repository import ResumeRepository
 
 client = TestClient(app)
 
@@ -15,7 +16,7 @@ class _FakeOptimizationProvider:
     name = "gemma4"
     model = "gemma4:26b"
 
-    async def generate(self, prompt: str, **kwargs) -> str:
+    async def _generate_text(self, prompt: str, **kwargs) -> str:
         if "quality gate" in prompt.lower():
             return '{"p0_blockers":[],"coverage_matrix":[{"capability":"RAG","resume_evidence":"InternAgent 项目使用 Qdrant 和 RAG","status":"covered"}]}'
         return (
@@ -29,13 +30,27 @@ class _FakeOptimizationProvider:
             "}"
         )
 
+    async def complete(self, messages, **kwargs) -> ModelTurn:
+        return ModelTurn(
+            content=await self._generate_text(messages[-1].content, **kwargs),
+            provider=self.name,
+            model=self.model,
+        )
+
 
 class _BadOptimizationProvider:
     name = "gemma4"
     model = "gemma4:26b"
 
-    async def generate(self, prompt: str, **kwargs) -> str:
+    async def _generate_text(self, prompt: str, **kwargs) -> str:
         return "not json"
+
+    async def complete(self, messages, **kwargs) -> ModelTurn:
+        return ModelTurn(
+            content=await self._generate_text(messages[-1].content, **kwargs),
+            provider=self.name,
+            model=self.model,
+        )
 
 
 def _reset_data() -> None:
@@ -105,7 +120,7 @@ def _prepare_user_resume_and_job() -> tuple[dict[str, str], str, str]:
 
 
 def test_resume_optimize_with_job_creates_structured_report(monkeypatch) -> None:
-    monkeypatch.setattr("app.services.resume_optimization_service.get_provider", lambda: _FakeOptimizationProvider())
+    monkeypatch.setattr("app.features.resumes.optimization.get_provider", lambda: _FakeOptimizationProvider())
     headers, resume_id, job_id = _prepare_user_resume_and_job()
 
     resp = client.post(
@@ -135,7 +150,7 @@ def test_resume_optimize_with_job_creates_structured_report(monkeypatch) -> None
 
 
 def test_resume_optimize_with_target_role_marks_workable_assumptions(monkeypatch) -> None:
-    monkeypatch.setattr("app.services.resume_optimization_service.get_provider", lambda: _FakeOptimizationProvider())
+    monkeypatch.setattr("app.features.resumes.optimization.get_provider", lambda: _FakeOptimizationProvider())
     headers, resume_id, _job_id = _prepare_user_resume_and_job()
 
     resp = client.post(
@@ -168,7 +183,7 @@ def test_resume_optimize_rejects_unparsed_resume() -> None:
 
 
 def test_resume_optimize_fallback_does_not_invent_claims(monkeypatch) -> None:
-    monkeypatch.setattr("app.services.resume_optimization_service.get_provider", lambda: _BadOptimizationProvider())
+    monkeypatch.setattr("app.features.resumes.optimization.get_provider", lambda: _BadOptimizationProvider())
     headers, resume_id, job_id = _prepare_user_resume_and_job()
 
     resp = client.post(

@@ -5,7 +5,7 @@ from datetime import datetime
 from sqlalchemy import text
 
 from app.core.database import session_local
-from app.repositories.assistant_memory_repository import AssistantMemoryRepository
+from app.features.memory.repository import AssistantMemoryRepository
 
 
 def _reset_memory_data() -> None:

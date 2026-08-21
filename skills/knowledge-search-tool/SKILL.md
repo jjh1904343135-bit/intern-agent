@@ -30,6 +30,6 @@ If `retrieval_sufficient=false`, say the knowledge base evidence is insufficient
 python skills/knowledge-search-tool/scripts/search_knowledge.py --self-test
 python skills/knowledge-search-tool/scripts/search_knowledge.py --help
 docker compose exec api python /app/skills/knowledge-search-tool/scripts/search_knowledge.py --query "JVM 内存模型"
-docker compose exec api python -m app.scripts.ingest_javaup_knowledge
+docker compose exec api python -m app.commands.ingest_javaup_knowledge
 docker compose exec api python -m evals.rag.eval_knowledge_rag --ablation
 ```

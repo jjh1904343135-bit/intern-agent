@@ -36,10 +36,10 @@ def main() -> int:
             if not user_id:
                 emit(ok("resume-optimization-tool", {"available": False, "reason": "user_not_found"}, input_payload=input_payload))
                 return 0
-            from app.repositories.job_repository import JobRepository
-            from app.repositories.resume_optimization_repository import ResumeOptimizationRepository
-            from app.repositories.resume_repository import ResumeRepository
-            from app.services.resume_optimization_service import ResumeOptimizationService
+            from app.features.jobs.repository import JobRepository
+            from app.features.resumes.optimization_repository import ResumeOptimizationRepository
+            from app.features.resumes.repository import ResumeRepository
+            from app.features.resumes.optimization import ResumeOptimizationWorkflow
 
             resume_repository = ResumeRepository(db)
             resume = (
@@ -51,7 +51,7 @@ def main() -> int:
                 emit(ok("resume-optimization-tool", {"available": False, "reason": "resume_not_found"}, input_payload=input_payload))
                 return 0
             payload = asyncio.run(
-                ResumeOptimizationService(
+                ResumeOptimizationWorkflow(
                     resume_repository,
                     JobRepository(db),
                     ResumeOptimizationRepository(db),

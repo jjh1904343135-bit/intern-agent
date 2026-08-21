@@ -1,7 +1,16 @@
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.core.db import build_database_url
+from app.core.settings import settings
+
+
+def build_database_url() -> str:
+    if settings.database_url:
+        return settings.database_url
+    return (
+        f"postgresql+psycopg2://{settings.postgres_user}:{settings.postgres_password}"
+        f"@postgres:{settings.postgres_port}/{settings.postgres_db}"
+    )
 
 
 # 统一在这里管理数据库连接与会话，避免在业务代码中重复创建引擎。

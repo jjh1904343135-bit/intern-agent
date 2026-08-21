@@ -3,10 +3,10 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
-from app.core.providers.base import LLMProvider
-from app.core.providers.factory import get_provider
-from app.core.providers.fallback_provider import FallbackProvider
-from app.core.providers.models import AgentMessage
+from app.agent_runtime.providers.base import LLMProvider
+from app.agent_runtime.providers.factory import get_provider
+from app.agent_runtime.providers.fallback_provider import FallbackProvider
+from app.agent_runtime.contracts import AgentMessage
 from app.main import app
 from app.core.settings import settings
 
@@ -32,7 +32,7 @@ class BrokenProvider(LLMProvider):
     def supports_stream(self) -> bool:
         return True
 
-    async def generate(self, prompt: str, system_prompt: str | None = None, **kwargs) -> str:
+    async def _generate_text(self, prompt: str, system_prompt: str | None = None, **kwargs) -> str:
         self.calls += 1
         raise RuntimeError("primary model timeout")
 
@@ -46,7 +46,7 @@ class BrokenProvider(LLMProvider):
 
 
 class EmptyProvider(BrokenProvider):
-    async def generate(self, prompt: str, system_prompt: str | None = None, **kwargs) -> str:
+    async def _generate_text(self, prompt: str, system_prompt: str | None = None, **kwargs) -> str:
         self.calls += 1
         return ""
 
@@ -73,7 +73,7 @@ class WorkingProvider(LLMProvider):
     def model(self) -> str:
         return f"{self._name}-model"
 
-    async def generate(self, prompt: str, system_prompt: str | None = None, **kwargs) -> str:
+    async def _generate_text(self, prompt: str, system_prompt: str | None = None, **kwargs) -> str:
         self.calls += 1
         return self.content
 
@@ -92,7 +92,7 @@ async def test_generate_falls_back_when_primary_raises() -> None:
     fallback = WorkingProvider("qwen")
     provider = FallbackProvider([primary, fallback])
 
-    result = await provider.generate("你好")
+    result = await provider._generate_text("你好")
 
     assert result == "fallback answer"
     assert primary.calls == 1
@@ -106,22 +106,10 @@ async def test_generate_treats_empty_response_as_failure() -> None:
     fallback = WorkingProvider("anthropic_proxy", "proxy answer")
     provider = FallbackProvider([primary, fallback])
 
-    result = await provider.generate("你好")
+    result = await provider._generate_text("你好")
 
     assert result == "proxy answer"
     assert provider.last_successful_provider == "anthropic_proxy"
-
-
-@pytest.mark.asyncio
-async def test_stream_falls_back_when_primary_fails_before_first_delta() -> None:
-    primary = BrokenProvider("claude")
-    fallback = WorkingProvider("qwen")
-    provider = FallbackProvider([primary, fallback])
-
-    chunks = [chunk async for chunk in provider.stream_generate("你好")]
-
-    assert chunks == ["fallback", " answer"]
-    assert provider.last_successful_provider == "qwen"
 
 
 @pytest.mark.asyncio

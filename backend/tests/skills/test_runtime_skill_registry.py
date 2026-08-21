@@ -4,7 +4,7 @@ import pytest
 
 from pathlib import Path
 
-from app.agents.skills_registry import (
+from app.agent_runtime.tools import (
     AGENT_SKILL_SCOPES,
     RUNTIME_TOOL_DEFINITIONS,
     ToolRegistry,
@@ -61,7 +61,7 @@ def test_tool_manifest_is_scoped_and_compact() -> None:
 
 
 def test_scope_manifest_includes_automatic_memory_but_not_unrelated_skills() -> None:
-    manifest = tool_manifest_for_scope(agent_name="supervisor", intent="resume_review", tools=["resume_profile"])
+    manifest = tool_manifest_for_scope(agent_name="chat", intent="resume_review", tools=["resume_profile"])
     assert "resume-profile-tool" in manifest
     assert "assistant-memory-tool" in manifest
     assert "job-search-tool" not in manifest
@@ -84,7 +84,10 @@ async def test_tool_registry_runs_registered_handlers_without_scripts() -> None:
         tools=["resume_profile", "job_search"],
     )
 
-    assert payload == {"resume_profile": {"message": "hello"}}
+    assert payload == {
+        "resume_profile": {"message": "hello"},
+        "job_search": {"ok": False, "error": "tool_intent_forbidden"},
+    }
     assert calls == ["hello"]
 
 
@@ -93,7 +96,7 @@ def test_every_enabled_runtime_tool_has_skill_slug() -> None:
 
 
 def test_chat_runtime_does_not_execute_skill_scripts() -> None:
-    source = (BACKEND_ROOT / "app/services/chat_tool_service.py").read_text(encoding="utf-8")
+    source = (BACKEND_ROOT / "app/features/chat/tools.py").read_text(encoding="utf-8")
 
     assert "subprocess" not in source
     assert "skills/" not in source
@@ -111,8 +114,8 @@ def test_runtime_skill_scripts_use_runtime_wrapper_except_explicit_write_cli() -
     for script in scripts:
         source = script.read_text(encoding="utf-8")
         assert "run_chat_runtime_tool" in source
-        assert "ChatToolExecutor" not in source
+        assert "ChatToolSet" not in source
 
     optimization_script = (PROJECT_ROOT / "skills/resume-optimization-tool/scripts/optimize_resume.py").read_text(encoding="utf-8")
-    assert "ResumeOptimizationService" in optimization_script
+    assert "ResumeOptimizationWorkflow" in optimization_script
     assert "run_chat_runtime_tool" not in optimization_script

@@ -1,8 +1,8 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 from types import SimpleNamespace
 
-from app.services.news_search_service import NewsSearchService
+from app.features.knowledge.news_search import NewsSearchService
 
 
 class FakeResponse:

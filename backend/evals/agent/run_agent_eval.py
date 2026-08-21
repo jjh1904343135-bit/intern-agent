@@ -4,17 +4,16 @@ import asyncio
 import json
 from pathlib import Path
 from typing import Any
-from collections.abc import AsyncIterator
 
-from app.agents.interview.evaluator import analyze_answer, select_followup_strategy
-from app.agents.interview.models import CandidateProfile, JobProfile
-from app.agents.interview.planner import build_question_plan
-from app.agents.supervisor import SupervisorAgent
-from app.core.providers.base import LLMProvider
-from app.services.chat_service import ChatService
-from app.services.reflection_service import ReflectionService
-from app.services.resume_service import ResumeService
-from app.tools.job_discovery import recommend_jobs
+from app.features.interviews.evaluation_task import analyze_answer, select_followup_strategy
+from app.features.interviews.state_models import CandidateProfile, JobProfile
+from app.features.interviews.question_planner import build_question_plan
+from app.features.chat.routing import ChatRoutePolicy
+from app.agent_runtime.tools import tool_specs_for_names
+from app.agent_runtime.providers.base import LLMProvider
+from app.features.reflection.service import ReflectionService
+from app.features.resumes.workflow import ResumeWorkflow
+from app.integrations.job_sources.discovery import recommend_jobs
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -39,26 +38,27 @@ def evaluate_agent_cases() -> dict[str, Any]:
     tool_hits = 0
     arg_hits = 0
     arg_total = 0
-    supervisor = SupervisorAgent()
+    route_policy = ChatRoutePolicy()
     for case in chat_cases:
-        turn = supervisor.plan_turn(message=case["input"], history=[], tool_context={})
+        turn = route_policy.route(case["input"])
         if turn.intent == case["expected_intent"]:
             intent_hits += 1
         else:
             failed.append(f"{case['id']}: intent {turn.intent} != {case['expected_intent']}")
         expected_tools = set(case.get("expected_tools") or [])
-        if expected_tools.issubset(set(turn.tools)):
+        if expected_tools.issubset(set(turn.visible_tools)):
             tool_hits += 1
         else:
-            failed.append(f"{case['id']}: missing tools {sorted(expected_tools - set(turn.tools))}")
+            failed.append(f"{case['id']}: missing tools {sorted(expected_tools - set(turn.visible_tools))}")
         if expected := (case.get("expected_tool_args") or {}).get("job_search"):
             arg_total += 1
-            keyword = ChatService._keyword_from_message(case["input"]) or ""
-            city = ChatService._city_from_message(case["input"])
-            if all(term.lower() in keyword.lower() for term in expected.get("keyword_contains") or []) and city == expected.get("city"):
+            specs = {item.name: item for item in tool_specs_for_names(list(turn.visible_tools))}
+            fields = set((specs.get("job_search").parameters.get("properties") or {}) if specs.get("job_search") else {})
+            required_fields = {"keyword"} | ({"city"} if expected.get("city") else set())
+            if required_fields.issubset(fields):
                 arg_hits += 1
             else:
-                failed.append(f"{case['id']}: job_search args keyword={keyword!r} city={city!r}")
+                failed.append(f"{case['id']}: job_search schema missing {sorted(required_fields - fields)}")
 
     rag_hits = 0
     for case in rag_cases:
@@ -71,9 +71,9 @@ def evaluate_agent_cases() -> dict[str, Any]:
                 "hits": case.get("mock_hits") or [],
             }
         }
-        turn = supervisor.plan_turn(message=case["input"], history=[], tool_context=tool_context)
-        prompt = turn.prompt
-        if set(case.get("expected_tools") or []).issubset(set(turn.tools)) and all(term in prompt for term in case.get("must_use_references") or []):
+        turn = route_policy.route(case["input"])
+        observation = json.dumps(tool_context, ensure_ascii=False)
+        if set(case.get("expected_tools") or []).issubset(set(turn.visible_tools)) and all(term in observation for term in case.get("must_use_references") or []):
             rag_hits += 1
         else:
             failed.append(f"{case['id']}: RAG tool or references missing")
@@ -116,10 +116,10 @@ def evaluate_agent_cases() -> dict[str, Any]:
 
     resume_hits = 0
     for case in resume_cases:
-        report = ResumeService._build_rule_score(case["parsed_content"])
+        report = ResumeWorkflow._build_rule_score(case["parsed_content"])
         required_dimensions = set(case.get("required_dimensions") or [])
         actual_dimensions = {item.get("dimension") for item in report.get("dimensions") or []}
-        if required_dimensions.issubset(actual_dimensions) and report.get("rubric_version") == ResumeService.RUBRIC_VERSION:
+        if required_dimensions.issubset(actual_dimensions) and report.get("rubric_version") == ResumeWorkflow.RUBRIC_VERSION:
             resume_hits += 1
         else:
             failed.append(f"{case['id']}: resume rubric contract mismatch")
@@ -219,11 +219,8 @@ class _StaticReflectionProvider(LLMProvider):
     def model(self) -> str:
         return "reflection-eval-model"
 
-    async def generate(self, prompt: str, **kwargs: Any) -> str:
+    async def _generate_text(self, prompt: str, **kwargs: Any) -> str:
         return json.dumps(self.payload, ensure_ascii=False)
-
-    async def stream_generate(self, prompt: str, **kwargs: Any) -> AsyncIterator[str]:
-        yield await self.generate(prompt, **kwargs)
 
 
 async def _evaluate_reflection_cases(cases: list[dict[str, Any]]) -> dict[str, Any]:

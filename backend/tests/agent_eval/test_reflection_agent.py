@@ -4,8 +4,8 @@ import asyncio
 from collections.abc import AsyncIterator
 from typing import Any
 
-from app.core.providers.base import LLMProvider
-from app.services.reflection_service import ReflectionService
+from app.agent_runtime.providers.base import LLMProvider
+from app.features.reflection.service import ReflectionService
 
 
 class JsonProvider(LLMProvider):
@@ -26,7 +26,7 @@ class JsonProvider(LLMProvider):
     def model(self) -> str:
         return "reflection-test-model"
 
-    async def generate(self, prompt: str, **kwargs: Any) -> str:
+    async def _generate_text(self, prompt: str, **kwargs: Any) -> str:
         self.prompts.append(prompt)
         if self.raises:
             raise RuntimeError("reflection model unavailable")

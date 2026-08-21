@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from app.services.interview_service import InterviewService
+from app.features.interviews.workflow import InterviewWorkflow
 
 
 def test_interview_memory_scope_is_current_session_only() -> None:
-    scope = InterviewService._interview_memory_scope()
+    scope = InterviewWorkflow._interview_memory_scope()
 
     assert scope["short_term"] == "interview_sessions.report.agent_state"
     assert scope["long_term"] is None
@@ -19,8 +19,8 @@ def test_interview_memory_updates_do_not_write_long_term_repository(monkeypatch)
         def upsert(self, **kwargs):  # pragma: no cover - should never be called
             raise AssertionError("interview assistant must not write long-term assistant_memories")
 
-    monkeypatch.setattr("app.services.interview_service.AssistantMemoryRepository", FailingRepository)
-    service = InterviewService(interview_repository=None, job_repository=None, resume_repository=None)  # type: ignore[arg-type]
+    monkeypatch.setattr("app.features.interviews.workflow.AssistantMemoryRepository", FailingRepository)
+    service = InterviewWorkflow(interview_repository=None, job_repository=None, resume_repository=None)  # type: ignore[arg-type]
 
     result = service._remember_interview_turn(
         user_id="user-1",
@@ -44,7 +44,7 @@ def test_interview_agent_state_soft_compression_keeps_session_summary() -> None:
         "evaluation_state": {"technical_depth": 3},
     }
 
-    compacted = InterviewService._soft_compress_agent_state(agent_state)
+    compacted = InterviewWorkflow._soft_compress_agent_state(agent_state)
 
     assert compacted["session_summary"]["compressed_round_count"] >= 1
     assert "q-0" in compacted["session_summary"]["summary"]

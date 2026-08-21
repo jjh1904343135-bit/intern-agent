@@ -4,8 +4,8 @@ import json
 
 import httpx
 
-from app.services.telegram_client import TelegramBotClient, format_telegram_text, split_telegram_text
-from app.services.telegram_offset_store import TelegramUpdateOffsetStore
+from app.features.telegram.client import TelegramBotClient, format_telegram_text, split_telegram_text
+from app.features.telegram.offset_store import TelegramUpdateOffsetStore
 
 
 def test_split_telegram_text_keeps_messages_under_limit() -> None:

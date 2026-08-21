@@ -11,7 +11,7 @@
 - 岗位与投递：公开岗位检索、匹配解释、收藏与状态跟踪。
 - 模拟面试：岗位 × 简历题目计划、动态追问、难度调整和证据化报告。
 - RAG：技术知识检索、查询改写、重排、引用和反思审核。
-- 记忆：会话历史、文件记忆、数据库长期记忆和定期整理。
+- 记忆：PostgreSQL 会话与长期事实、数据库派生 Markdown 快照和 Dream（记忆整理）历史。
 - 主动能力：自然语言定时任务、任务收件箱和 Telegram 通知。
 - Agent 审计：`agent_runs` 与 `agent_steps` 保存安全运行摘要。
 
@@ -54,7 +54,7 @@ docker compose down
 docker compose exec api alembic upgrade head
 ```
 
-Agent 运行记录迁移为 `20260712_01_add_agent_runtime_trace`，依赖简历优化报告迁移 `20260702_01`。
+运行记录迁移为 `20260712_01_add_agent_runtime_trace`；结构和记忆澄清迁移为 `20260821_01_clarify_runtime_and_memory`。
 
 ## 验证命令
 
@@ -71,7 +71,6 @@ pytest -q
 ```powershell
 cd frontend
 npm test
-npm run typecheck
 npm run build
 ```
 
@@ -89,12 +88,12 @@ RAG 评测前必须配置 Embedding Provider（向量模型供应器）并导入
 
 ```text
 backend/app/
-  agents/         Agent 定义、统一 Runtime、工具范围
-  controllers/    HTTP 接口
-  services/       业务编排
-  repositories/   数据访问
-  core/providers/ 模型 Provider 与工具调用协议
-  prompts/        YAML Prompt 模板
+  core/            配置、数据库、鉴权和通用协议
+  agent_runtime/   唯一模型执行、工具循环、Provider 和 Trace
+  features/        按 chat/resumes/interviews/... 组织的业务纵向切片
+  integrations/    Embedding、Qdrant、岗位源和文档解析适配器
+  prompts/         YAML Prompt 模板
+  commands/        导入、索引和初始化命令
 frontend/         Next.js 前端
 skills/           Runtime 工具契约与诊断脚本
 docs/             学习文档与生成型评测报告

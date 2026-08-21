@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.tools.parsers.pdf_parser import ResumeParseError, extract_resume_text
+from app.integrations.document_parsers.pdf import ResumeParseError, extract_resume_text
 
 
 def test_extract_resume_text_rejects_too_short_text_file() -> None:

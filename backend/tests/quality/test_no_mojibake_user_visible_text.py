@@ -5,10 +5,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 CHECKED_FILES = [
-    ROOT / "app/services/proactive_notification_service.py",
-    ROOT / "app/services/news_search_service.py",
-    ROOT / "app/services/knowledge_rag_service.py",
-    ROOT / "app/tasks/telegram_tasks.py",
+    ROOT / "app/features/notifications/proactive.py",
+    ROOT / "app/features/knowledge/news_search.py",
+    ROOT / "app/features/knowledge/rag.py",
+    ROOT / "app/features/telegram/worker.py",
     ROOT / "app/core/settings.py",
     ROOT / "app/prompts/templates/notification/proactive_decision.yaml",
 ]

@@ -1,12 +1,12 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
 from typing import Any
 
-from app.core.providers.base import LLMProvider
-from app.services.job_match_explainer import JobMatchExplanationService
-from app.services.knowledge_rag_service import KnowledgeQueryPlannerService
+from app.agent_runtime.providers.base import LLMProvider
+from app.features.jobs.match_explanation_task import JobMatchExplanationTask
+from app.features.knowledge.rag import KnowledgeQueryRewriteTask
 
 
 class JsonProvider(LLMProvider):
@@ -26,7 +26,7 @@ class JsonProvider(LLMProvider):
     def model(self) -> str:
         return "fake-json-model"
 
-    async def generate(self, prompt: str, **kwargs: Any) -> str:
+    async def _generate_text(self, prompt: str, **kwargs: Any) -> str:
         self.prompts.append(prompt)
         return self.response
 
@@ -41,7 +41,7 @@ def test_knowledge_query_planner_uses_llm_rewrite_plan() -> None:
         '"rewrite_strategy":"llm_multi_query_v1"}'
     )
 
-    plan = asyncio.run(KnowledgeQueryPlannerService(provider=provider).rewrite("mysql 为什么有时候索引用不上"))
+    plan = asyncio.run(KnowledgeQueryRewriteTask(provider=provider).rewrite("mysql 为什么有时候索引用不上"))
 
     assert plan["rewrite_strategy"] == "llm_multi_query_v1"
     assert "MySQL 索引失效 常见原因" in plan["queries"]
@@ -58,7 +58,7 @@ def test_job_match_explainer_uses_llm_evidence_chain() -> None:
     )
 
     result = asyncio.run(
-        JobMatchExplanationService(provider=provider).explain(
+        JobMatchExplanationTask(provider=provider).explain(
             job={"raw_title":"Java 后端开发实习生","company":"腾讯","jd_text":"熟悉 Java、Redis、接口开发"},
             resume_profile={"projects":[{"name":"InternAgent","description":"后端模块"}],"skills":["Java","Redis"]},
             score_dimensions=[{"dimension":"skill_match","score":0.8}],

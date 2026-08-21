@@ -3,16 +3,14 @@
 import { useState } from "react";
 
 import { StatusPill } from "@/components/status-pill";
-import { truncateText } from "@/lib/format";
-
 export type AgentTraceEvent = {
+  sequence?: number;
   type: string;
-  content?: string;
-  agent?: string;
-  source?: string;
-  model?: string;
+  component?: string;
   status?: string;
-  session_id?: string;
+  toolName?: string | null;
+  durationMs?: number | null;
+  errorCode?: string | null;
 };
 
 type AgentTraceProps = {
@@ -35,7 +33,7 @@ export function AgentTrace({ events }: AgentTraceProps) {
       </div>
 
       <p className="mt-4 text-sm leading-7 text-slate-600">
-        默认只展示最终建议。需要看项目亮点时，再展开查看意图、规划、工具调用和校验过程。
+        这里仅展示后端实际记录的模型、工具和确定性工作流步骤，不推测未发生的 Agent 调用。
       </p>
 
       {expanded ? (
@@ -46,11 +44,16 @@ export function AgentTrace({ events }: AgentTraceProps) {
             events.map((item, index) => (
               <article key={`${item.type}-${index}`} className="rounded-[24px] border border-slate-200 bg-slate-50 px-4 py-4">
                 <div className="flex flex-wrap items-center gap-2">
+                  {item.sequence ? <span className="text-slate-400">#{item.sequence}</span> : null}
                   <StatusPill>{item.type}</StatusPill>
-                  {item.agent ? <span className="text-slate-500">agent: {item.agent}</span> : null}
-                  {item.source ? <span className="text-slate-500">source: {item.source}</span> : null}
+                  {item.component ? <span className="text-slate-500">component: {item.component}</span> : null}
+                  {item.status ? <span className="text-slate-500">status: {item.status}</span> : null}
                 </div>
-                <p className="mt-3 leading-6 text-slate-600">{truncateText(item.content || "-", 240)}</p>
+                <p className="mt-3 leading-6 text-slate-600">
+                  {item.toolName ? `tool: ${item.toolName}` : "无工具调用"}
+                  {typeof item.durationMs === "number" ? ` · ${item.durationMs} ms` : ""}
+                  {item.errorCode ? ` · error: ${item.errorCode}` : ""}
+                </p>
               </article>
             ))
           )}

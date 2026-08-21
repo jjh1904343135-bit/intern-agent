@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from app.scripts import ingest_knowledge_doc
-from app.tools.embeddings.dashscope_adapter import EmbeddingProviderError, EmbeddingProviderNotConfigured
+from app.commands import ingest_knowledge_doc
+from app.integrations.embeddings.dashscope import EmbeddingProviderError, EmbeddingProviderNotConfigured
 
 
 def test_ingest_cli_reports_missing_embedding_provider(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

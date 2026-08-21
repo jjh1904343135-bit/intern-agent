@@ -1,8 +1,8 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import asyncio
 
-from app.core.providers.claude_provider import ClaudeProvider
+from app.agent_runtime.providers.claude_provider import ClaudeProvider
 from app.core.settings import settings
 
 
@@ -29,7 +29,7 @@ def test_claude_provider_generate_reads_openai_compatible_response(monkeypatch) 
             return {'choices': [{'message': {'content': '来自真实模型的回答'}}]}
 
         monkeypatch.setattr(provider, '_post_json', fake_post_json)
-        result = asyncio.run(provider.generate('请总结 FastAPI 项目亮点', system_prompt='你是求职助手'))
+        result = asyncio.run(provider._generate_text('请总结 FastAPI 项目亮点', system_prompt='你是求职助手'))
 
         assert result == '来自真实模型的回答'
         assert str(captured['url']).endswith('/v1/chat/completions')
@@ -72,7 +72,7 @@ def test_claude_provider_generate_falls_back_to_ollama_chat(monkeypatch) -> None
 
         monkeypatch.setattr(provider, '_post_json', fake_post_json)
         monkeypatch.setattr(provider, '_post_stream', fake_post_stream)
-        result = asyncio.run(provider.generate('请模拟一段面试反馈'))
+        result = asyncio.run(provider._generate_text('请模拟一段面试反馈'))
 
         assert result == '来自 Ollama generate 接口'
         assert called_urls[0].endswith('/api/chat')

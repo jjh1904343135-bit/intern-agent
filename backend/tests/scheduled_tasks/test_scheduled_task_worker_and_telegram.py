@@ -1,10 +1,10 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from app.tasks import telegram_tasks
-from app.services.telegram_bridge_service import TelegramBridgeService, TelegramHandleResult
+from app.features.telegram import worker as telegram_tasks
+from app.features.telegram.bridge import TelegramBridgeService, TelegramHandleResult
 
 
 @dataclass
@@ -42,7 +42,7 @@ def test_telegram_tasks_commands_are_handled(monkeypatch) -> None:
         captured.append((message, telegram_chat_id or ""))
         return type("Result", (), {"handled": True, "reply": "任务列表：\n- 每天 9 点检查投递", "action": "list"})()
 
-    monkeypatch.setattr("app.services.scheduled_task_service.ScheduledTaskService.handle_chat_message", fake_handle_command)
+    monkeypatch.setattr("app.features.scheduling.service.ScheduledTaskService.handle_chat_message", fake_handle_command)
 
     bridge = TelegramBridgeService(db=None, bot_client=FakeBotClient(), allowed_values={"42"})
     reply = bridge._handle_tasks_command(user_id="user-1", chat_id="42")

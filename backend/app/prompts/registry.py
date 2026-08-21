@@ -36,7 +36,7 @@ class RenderedPrompt:
 
 
 class PromptRegistry:
-    """集中加载和渲染 Agent Prompt，避免 Prompt 散落在业务 service 中。"""
+    """集中加载和渲染模型 Prompt，避免 Prompt 散落在业务模块中。"""
 
     def __init__(self, template_root: Path | None = None) -> None:
         self.template_root = template_root or Path(__file__).resolve().parent / "templates"

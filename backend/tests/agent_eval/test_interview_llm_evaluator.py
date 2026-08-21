@@ -1,12 +1,12 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
 from typing import Any
 
-from app.agents.interview.evaluator import InterviewAnswerEvaluationService
-from app.agents.interview.runtime import process_answer_with_llm
-from app.core.providers.base import LLMProvider
+from app.features.interviews.evaluation_task import InterviewAnswerEvaluationTask
+from app.features.interviews.engine import process_answer_with_llm
+from app.agent_runtime.providers.base import LLMProvider
 
 
 class JsonProvider(LLMProvider):
@@ -26,7 +26,7 @@ class JsonProvider(LLMProvider):
     def model(self) -> str:
         return "fake-json-model"
 
-    async def generate(self, prompt: str, **kwargs: Any) -> str:
+    async def _generate_text(self, prompt: str, **kwargs: Any) -> str:
         self.prompts.append(prompt)
         return self.response
 
@@ -48,7 +48,7 @@ def test_interview_answer_evaluation_service_prefers_llm_policy() -> None:
     )
 
     decision = asyncio.run(
-        InterviewAnswerEvaluationService(provider=provider).evaluate(
+        InterviewAnswerEvaluationTask(provider=provider).evaluate(
             answer="我负责 RAG 检索链路，用 Qdrant 存向量，并补了回归评测。",
             planned_question={"id":"q-1","skill_tag":"RAG","ideal_signals":["工程化","指标"]},
             job_profile={"title":"AI Agent 工程师","must_have_skills":["RAG","Qdrant"]},

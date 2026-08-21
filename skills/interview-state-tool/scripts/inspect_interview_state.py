@@ -28,7 +28,7 @@ def main() -> int:
     try:
         bootstrap_project_paths()
         from app.core.database import session_local
-        from app.repositories.interview_session_repository import InterviewSessionRepository
+        from app.features.interviews.repository import InterviewSessionRepository
 
         db = session_local()
         try:

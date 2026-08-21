@@ -1,5 +1,5 @@
-from app.models import agent_runtime, application, chat_session, interview_session, job, knowledge, resume, user  # noqa: F401
-from app.models.base import Base
+from app.core import model_registry  # noqa: F401
+from app.core.database_model import Base
 
 
 def test_core_tables_exist() -> None:
@@ -14,6 +14,7 @@ def test_core_tables_exist() -> None:
         "knowledge_chunks",
         "agent_runs",
         "agent_steps",
+        "memory_projection_states",
     }
     assert expected_tables.issubset(set(Base.metadata.tables.keys()))
 

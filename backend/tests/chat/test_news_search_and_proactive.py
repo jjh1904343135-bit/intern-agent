@@ -1,25 +1,25 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 from datetime import datetime
 from types import SimpleNamespace
 
-from app.agents.skills_registry import tool_specs_for_names
-from app.agents.supervisor import SupervisorAgent
-from app.services.proactive_notification_service import (
+from app.agent_runtime.tools import tool_specs_for_names
+from app.features.chat.routing import ChatRoutePolicy
+from app.features.notifications.proactive import (
     ProactiveTurnPipeline,
     ProactiveNotificationService,
     build_new_job_candidate,
     build_news_candidate,
 )
-from app.services import proactive_notification_service as notification_module
-from app.services.scheduled_task_service import ScheduledTaskService
+from app.features.notifications import proactive as notification_module
+from app.features.scheduling.service import ScheduledTaskService
 
 
-def test_supervisor_routes_news_request_to_news_search_tool() -> None:
-    turn = SupervisorAgent().plan_turn(message="帮我搜 AI Agent 最新动态")
+def test_route_policy_exposes_news_search_without_preexecuting_tools() -> None:
+    turn = ChatRoutePolicy().route("帮我搜 AI Agent 最新动态")
 
-    assert "news_search" in turn.tools
-    assert "job_search" not in turn.tools
+    assert "news_search" in turn.visible_tools
+    assert "job_search" not in turn.visible_tools
 
 
 def test_news_search_is_exposed_with_machine_readable_schema() -> None:

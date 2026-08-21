@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from app.services.knowledge_ingestion import clean_knowledge_paragraphs, chunk_interview_notes
-from app.repositories.knowledge_repository import bm25_scores
-from app.services.knowledge_rag_service import (
+from app.features.knowledge.ingestion import clean_knowledge_paragraphs, chunk_interview_notes
+from app.features.knowledge.repository import bm25_scores
+from app.features.knowledge.rag import (
     KnowledgeSearchHit,
     assess_context_sufficiency,
     merge_and_rerank_hits,

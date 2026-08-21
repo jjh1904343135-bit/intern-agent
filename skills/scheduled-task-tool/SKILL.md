@@ -9,7 +9,7 @@ agent_scopes: notification,telegram,scheduled_worker
 # Scheduled Task Tool
 
 ## Tool Contract
-AI assistant scheduled tasks are application-level jobs stored in PostgreSQL, not OS cron files. The scheduler is run by `notification-worker` through `app.tasks.telegram_tasks.run_scheduled_tasks_once()`.
+AI assistant scheduled tasks are application-level jobs stored in PostgreSQL, not OS cron files. The scheduler is run by `notification-worker` through `app.features.telegram.worker.run_scheduled_tasks_once()`.
 
 Supported schedule types:
 
@@ -38,7 +38,7 @@ python -m pytest backend/tests/scheduled_tasks -q
 Run inside Docker after migrations:
 ```powershell
 docker compose exec api pytest tests/scheduled_tasks -q
-docker compose exec api python -c "from app.tasks.telegram_tasks import run_scheduled_tasks_once; print(run_scheduled_tasks_once())"
+docker compose exec api python -c "from app.features.telegram.worker import run_scheduled_tasks_once; print(run_scheduled_tasks_once())"
 ```
 
 API checks:
@@ -60,7 +60,7 @@ Task API items include `task_id`, `title`, `instruction`, `status`, `schedule_ty
 
 Inbox API items include `inbox_id`, `task_id`, `task_run_id`, `title`, `content`, `status`, `created_at`, and safe metadata summaries.
 
-Chat SSE `end.metadata` includes `scheduled_task_action`, `scheduled_task_id`, `schedule_summary`, `next_run_at`, `task_inbox_id`, and `tool_calls_summary`.
+Chat SSE `end.metadata` includes `scheduled_task_action`, `scheduled_task_id`, `schedule_summary`, `next_run_at`, `task_inbox_id`, and the real `runtime_trace` steps.
 
 ## Answer Synthesis
 When explaining scheduled tasks, say clearly that tasks are persistent, worker-driven, auditable, and scoped to the AI assistant. Do not describe them as operating-system cron or as arbitrary automation with full machine access.

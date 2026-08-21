@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import pytest
 
-from app.core.providers.models import AgentMessage, ToolSpec
-from app.core.providers.openai_compatible_provider import OpenAICompatibleProvider
+from app.agent_runtime.contracts import AgentMessage, ToolSpec
+from app.agent_runtime.providers.openai_compatible_provider import OpenAICompatibleProvider
 
 
 @pytest.mark.asyncio

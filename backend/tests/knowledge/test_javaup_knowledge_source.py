@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from app.services.javaup_knowledge_source import collect_local_javaup_markdowns, select_javaup_markdown_paths
-from app.services.knowledge_markdown import chunk_markdown_document
+from app.features.knowledge.javaup_source import collect_local_javaup_markdowns, select_javaup_markdown_paths
+from app.features.knowledge.markdown import chunk_markdown_document
 
 
 def test_select_javaup_markdown_paths_keeps_curated_interview_docs() -> None:

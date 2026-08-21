@@ -1,8 +1,8 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 from datetime import datetime
 
-from app.services.scheduled_task_parser import ScheduledTaskIntentDetector
+from app.features.scheduling.parser import ScheduledTaskIntentDetector
 
 
 def test_parser_creates_once_reminder_for_tomorrow_morning() -> None:

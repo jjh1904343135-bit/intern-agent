@@ -1,11 +1,12 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 
 from app.core.database import session_local
+from app.agent_runtime import ModelTurn
 from app.main import app
-from app.tasks.resume_tasks import process_pending_resumes_once
+from app.features.resumes.worker import process_pending_resumes_once
 
 client = TestClient(app)
 
@@ -14,7 +15,7 @@ class _FakeResumeReviewer:
     name = "claude"
     model = "gemma4:26b"
 
-    async def generate(self, prompt: str, **kwargs) -> str:
+    async def _generate_text(self, prompt: str, **kwargs) -> str:
         if "Extract JSON" in prompt:
             return (
                 '{'
@@ -45,13 +46,27 @@ class _FakeResumeReviewer:
             '}'
         )
 
+    async def complete(self, messages, **kwargs) -> ModelTurn:
+        return ModelTurn(
+            content=await self._generate_text(messages[-1].content, **kwargs),
+            provider=self.name,
+            model=self.model,
+        )
+
 
 class _EmptyResumeReviewer:
     name = "claude"
     model = "gemma4:26b"
 
-    async def generate(self, prompt: str, **kwargs) -> str:
+    async def _generate_text(self, prompt: str, **kwargs) -> str:
         return ""
+
+    async def complete(self, messages, **kwargs) -> ModelTurn:
+        return ModelTurn(
+            content=await self._generate_text(messages[-1].content, **kwargs),
+            provider=self.name,
+            model=self.model,
+        )
 
 
 def _reset_auth_and_resume_data() -> None:
@@ -77,7 +92,7 @@ def _auth_headers() -> dict[str, str]:
 
 
 def test_resume_upload_and_status_flow(monkeypatch) -> None:
-    monkeypatch.setattr("app.services.resume_service.get_provider", lambda: _FakeResumeReviewer())
+    monkeypatch.setattr("app.features.resumes.workflow.get_provider", lambda: _FakeResumeReviewer())
     headers = _auth_headers()
     upload_resp = client.post(
         "/api/v1/resume/upload",
@@ -149,7 +164,7 @@ def test_resume_upload_rejects_invalid_extension() -> None:
 
 
 def test_resume_upload_accepts_text_markdown_and_html(monkeypatch) -> None:
-    monkeypatch.setattr("app.services.resume_service.get_provider", lambda: _EmptyResumeReviewer())
+    monkeypatch.setattr("app.features.resumes.workflow.get_provider", lambda: _EmptyResumeReviewer())
     samples = [
         ("plain_resume.txt", b"Python FastAPI SQL project experience for backend internship", "text/plain"),
         ("markdown_resume.md", b"# Resume\n\nPython FastAPI SQL project with Docker metrics", "text/markdown"),
@@ -180,7 +195,7 @@ def test_resume_upload_accepts_text_markdown_and_html(monkeypatch) -> None:
 
 
 def test_legacy_doc_upload_fails_with_clear_worker_error(monkeypatch) -> None:
-    monkeypatch.setattr("app.services.resume_service.get_provider", lambda: _EmptyResumeReviewer())
+    monkeypatch.setattr("app.features.resumes.workflow.get_provider", lambda: _EmptyResumeReviewer())
     headers = _auth_headers()
     upload_resp = client.post(
         "/api/v1/resume/upload",
@@ -201,7 +216,7 @@ def test_legacy_doc_upload_fails_with_clear_worker_error(monkeypatch) -> None:
 
 
 def test_resume_status_falls_back_when_llm_returns_empty_content(monkeypatch) -> None:
-    monkeypatch.setattr("app.services.resume_service.get_provider", lambda: _EmptyResumeReviewer())
+    monkeypatch.setattr("app.features.resumes.workflow.get_provider", lambda: _EmptyResumeReviewer())
     headers = _auth_headers()
     upload_resp = client.post(
         "/api/v1/resume/upload",

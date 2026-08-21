@@ -8,21 +8,19 @@ describe("AgentTrace", () => {
     render(
       React.createElement(AgentTrace, {
         events: [
-          { type: "thinking", content: "理解意图" },
-          { type: "plan", content: "规划岗位检索" },
-          { type: "tool_result", content: "找到 5 个岗位" },
-          { type: "validation", content: "结果可用" },
+          { sequence: 1, type: "model", component: "chat_agent", status: "completed", durationMs: 21 },
+          { sequence: 2, type: "tool_call", component: "chat_agent", status: "completed", toolName: "job_search" },
         ],
       }),
     );
 
     expect(screen.getByText("Agent Trace")).toBeInTheDocument();
-    expect(screen.queryByText("规划岗位检索")).not.toBeInTheDocument();
+    expect(screen.queryByText("tool: job_search")).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "展开运行轨迹" }));
 
-    expect(screen.getByText("规划岗位检索")).toBeInTheDocument();
-    expect(screen.getByText("找到 5 个岗位")).toBeInTheDocument();
+    expect(screen.getByText("tool: job_search")).toBeInTheDocument();
+    expect(screen.getAllByText("component: chat_agent")).toHaveLength(2);
     expect(screen.getByRole("button", { name: "收起运行轨迹" })).toBeInTheDocument();
   });
 });

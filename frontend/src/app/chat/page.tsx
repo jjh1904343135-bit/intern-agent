@@ -20,7 +20,7 @@ const examples = [
 
 type ChatAction = "send" | "regenerate" | "continue";
 
-// 后端 SSE metadata 是前端展示 Agent 工具、RAG 引用和定时任务状态的唯一入口。
+// 后端 SSE metadata 是前端展示真实 Runtime 步骤、RAG 引用和定时任务状态的唯一入口。
 type StreamPayload = {
   type?: string;
   conversation_id?: string;
@@ -36,18 +36,20 @@ type StreamPayload = {
     status?: string;
     action?: ChatAction;
     interrupted?: boolean;
-    agent_name?: string;
-    agent_chain?: string[];
-    agent_pipeline?: {
-      phases?: string[];
+    runtime_trace?: {
+      run_key?: string;
+      status?: string;
+      finish_reason?: string | null;
+      steps?: Array<{
+        sequence: number;
+        component: string;
+        kind: string;
+        status: string;
+        tool_name?: string | null;
+        duration_ms?: number | null;
+        error_code?: string | null;
+      }>;
     };
-    tool_calls_summary?: Array<{
-      name?: string;
-      result_count?: number;
-      available?: boolean;
-      source_kind?: string | null;
-      fallback_notice?: string | null;
-    }>;
     recommendations?: ChatRecommendation[];
     suggested_actions?: ChatSuggestedAction[];
     scheduled_task_action?: string;
@@ -135,27 +137,19 @@ function metaLabel(metadata?: StreamPayload["metadata"]) {
 }
 
 function agentTraceFromMetadata(metadata?: StreamPayload["metadata"]): AgentTraceEvent[] | undefined {
-  if (!metadata?.agent_name && !metadata?.agent_chain?.length && !metadata?.tool_calls_summary?.length) {
+  const steps = metadata?.runtime_trace?.steps;
+  if (!steps?.length) {
     return undefined;
   }
-  const events: AgentTraceEvent[] = [];
-  if (metadata.agent_chain?.length) {
-    events.push({ type: "agent_chain", agent: metadata.agent_name, source: metadata.source, content: metadata.agent_chain.join(" → ") });
-  } else if (metadata.agent_name) {
-    events.push({ type: "agent_call", agent: metadata.agent_name, source: metadata.source, content: metadata.agent_name });
-  }
-  if (metadata.agent_pipeline?.phases?.length) {
-    events.push({ type: "pipeline", agent: metadata.agent_name, status: metadata.status, content: metadata.agent_pipeline.phases.join(" → ") });
-  }
-  for (const tool of metadata.tool_calls_summary ?? []) {
-    events.push({
-      type: "tool_result",
-      agent: metadata.agent_name,
-      status: tool.fallback_notice ? "fallback" : undefined,
-      content: `${tool.name ?? "tool"}: ${tool.result_count ?? (tool.available ? "available" : 0)}`,
-    });
-  }
-  return events;
+  return steps.map((step) => ({
+    sequence: step.sequence,
+    type: step.kind,
+    component: step.component,
+    status: step.status,
+    toolName: step.tool_name,
+    durationMs: step.duration_ms,
+    errorCode: step.error_code,
+  }));
 }
 
 function toChatMessages(messages: StoredChatMessage[]): ChatMessage[] {

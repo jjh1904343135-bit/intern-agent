@@ -3,7 +3,7 @@ from __future__ import annotations
 import threading
 from pathlib import Path
 
-from app.tasks import telegram_tasks
+from app.features.telegram import worker as telegram_tasks
 
 
 def test_worker_iteration_polls_even_when_proactive_scheduler_fails(monkeypatch) -> None:

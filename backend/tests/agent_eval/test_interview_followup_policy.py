@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import pytest
 
-from app.agents.interview.evaluator import analyze_answer, select_followup_strategy
-from app.agents.interview.models import CandidateProfile, JobProfile
-from app.agents.interview.planner import build_question_plan
-from app.agents.interview.runtime import build_summary, process_answer
+from app.features.interviews.evaluation_task import analyze_answer, select_followup_strategy
+from app.features.interviews.state_models import CandidateProfile, JobProfile
+from app.features.interviews.question_planner import build_question_plan
+from app.features.interviews.engine import build_summary, process_answer
 
 from .eval_helpers import case_ids, load_jsonl
 

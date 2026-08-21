@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import io
 import zipfile
@@ -7,8 +7,9 @@ from fastapi.testclient import TestClient
 from sqlalchemy import text
 
 from app.core.database import session_local
+from app.agent_runtime import ModelTurn
 from app.main import app
-from app.tasks.resume_tasks import process_pending_resumes_once
+from app.features.resumes.worker import process_pending_resumes_once
 
 client = TestClient(app)
 
@@ -20,7 +21,7 @@ class _SequencedResumeProvider:
     def __init__(self) -> None:
         self.calls: list[str] = []
 
-    async def generate(self, prompt: str, **kwargs) -> str:
+    async def _generate_text(self, prompt: str, **kwargs) -> str:
         self.calls.append(prompt)
         if len(self.calls) == 1:
             return (
@@ -52,13 +53,27 @@ class _SequencedResumeProvider:
             '}'
         )
 
+    async def complete(self, messages, **kwargs) -> ModelTurn:
+        return ModelTurn(
+            content=await self._generate_text(messages[-1].content, **kwargs),
+            provider=self.name,
+            model=self.model,
+        )
+
 
 class _InvalidResumeProvider:
     name = "claude"
     model = "gemma4:26b"
 
-    async def generate(self, prompt: str, **kwargs) -> str:
+    async def _generate_text(self, prompt: str, **kwargs) -> str:
         return ""
+
+    async def complete(self, messages, **kwargs) -> ModelTurn:
+        return ModelTurn(
+            content=await self._generate_text(messages[-1].content, **kwargs),
+            provider=self.name,
+            model=self.model,
+        )
 
 
 def _docx_bytes(text: str) -> bytes:
@@ -97,7 +112,7 @@ def _auth_headers() -> dict[str, str]:
 
 def test_docx_worker_extracts_text_parses_with_model_and_persists_score(monkeypatch) -> None:
     provider = _SequencedResumeProvider()
-    monkeypatch.setattr("app.services.resume_service.get_provider", lambda: provider)
+    monkeypatch.setattr("app.features.resumes.workflow.get_provider", lambda: provider)
     headers = _auth_headers()
 
     upload_resp = client.post(
@@ -138,13 +153,26 @@ def test_docx_worker_extracts_text_parses_with_model_and_persists_score(monkeypa
             text("SELECT score_report, is_default FROM resumes WHERE id = :resume_id"),
             {"resume_id": resume_id},
         ).mappings().one()
+        runs = list(session.execute(
+            text("SELECT id, status, provider, model FROM agent_runs WHERE workflow = 'resume_processing' AND safe_metadata->>'resume_id' = :resume_id"),
+            {"resume_id": resume_id},
+        ).mappings())
+        steps = list(session.execute(
+            text("SELECT sequence, component, kind FROM agent_steps WHERE run_id = :run_id ORDER BY sequence"),
+            {"run_id": str(runs[0]["id"])},
+        ).mappings()) if runs else []
     assert row["score_report"]["overall_score"] == 91
     assert row["score_report"]["rubric_version"] == "resume_score_v1"
     assert row["is_default"] is True
+    assert len(runs) == 1
+    assert runs[0]["status"] == "completed"
+    assert runs[0]["provider"] == "claude"
+    assert [step["sequence"] for step in steps] == list(range(1, len(steps) + 1))
+    assert {step["component"] for step in steps} >= {"resume_worker", "resume_parser_task", "resume_scoring_task"}
 
 
 def test_worker_falls_back_to_rule_parse_and_score_when_model_returns_empty(monkeypatch) -> None:
-    monkeypatch.setattr("app.services.resume_service.get_provider", lambda: _InvalidResumeProvider())
+    monkeypatch.setattr("app.features.resumes.workflow.get_provider", lambda: _InvalidResumeProvider())
     headers = _auth_headers()
     upload_resp = client.post(
         "/api/v1/resume/upload",

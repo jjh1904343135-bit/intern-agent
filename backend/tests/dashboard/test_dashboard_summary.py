@@ -5,11 +5,11 @@ from sqlalchemy import text
 
 from app.core.database import session_local
 from app.main import app
-from app.models.application import Application
-from app.models.chat_session import ChatSession
-from app.models.interview_session import InterviewSession
-from app.models.job import Job
-from app.models.resume import Resume
+from app.features.applications.model import Application
+from app.features.chat.model import ChatSession
+from app.features.interviews.model import InterviewSession
+from app.features.jobs.model import Job
+from app.features.resumes.model import Resume
 
 client = TestClient(app)
 
@@ -97,8 +97,8 @@ def _prepare_dashboard_fixture() -> dict[str, str]:
                 {"role": "user", "content": "怎么优化项目描述？"},
                 {"role": "assistant", "content": "先把结果量化，再写职责和技术栈。"},
             ],
-            agent_states={"supervisor": "done"},
-            last_agent="supervisor",
+            workflow_status={"component": "chat_agent", "status": "completed"},
+            last_component="chat_agent",
             token_count=42,
         )
         session.add_all([application, interview, chat])

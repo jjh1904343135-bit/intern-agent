@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from app.services.knowledge_rag_service import KnowledgeSearchHit, KnowledgeSearchResult, KnowledgeRagService
+from app.features.knowledge.rag import KnowledgeSearchHit, KnowledgeSearchResult, KnowledgeRagService
 
 
 def test_knowledge_search_result_builds_prompt_context() -> None:

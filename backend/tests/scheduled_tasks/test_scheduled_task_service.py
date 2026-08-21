@@ -1,10 +1,10 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 from datetime import datetime, timedelta
 from uuid import uuid4
 
-from app.services.scheduled_task_service import ScheduledTaskService
-from app.repositories.scheduled_task_repository import ScheduledTaskRepository
+from app.features.scheduling.service import ScheduledTaskService
+from app.features.scheduling.repository import ScheduledTaskRepository
 
 
 class FakeTaskRepository:

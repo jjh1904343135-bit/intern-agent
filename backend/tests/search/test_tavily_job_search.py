@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 from datetime import date, datetime
 from typing import get_type_hints
@@ -6,10 +6,10 @@ from typing import get_type_hints
 from sqlalchemy import text
 
 from app.core.database import session_local
-from app.models.job import Job
-from app.scripts.sync_real_jobs import sync_real_jobs
-from app.tools.job_discovery import JobDiscoveryFilters, JobSearchCandidate, aggregate_discovered_jobs
-from app.tools.job_sources import JobSourceRecord, fetch_tavily_web_jobs
+from app.features.jobs.model import Job
+from app.commands.sync_real_jobs import sync_real_jobs
+from app.integrations.job_sources.discovery import JobDiscoveryFilters, JobSearchCandidate, aggregate_discovered_jobs
+from app.integrations.job_sources.sources import JobSourceRecord, fetch_tavily_web_jobs
 
 
 def _reset_jobs() -> None:
@@ -25,7 +25,7 @@ def _reset_jobs() -> None:
 
 
 def test_tavily_web_search_maps_results_to_job_source_records(monkeypatch) -> None:
-    import app.tools.job_sources as job_sources
+    import app.integrations.job_sources.sources as job_sources
 
     monkeypatch.setattr(job_sources.settings, "enable_tavily_job_search", True, raising=False)
     monkeypatch.setattr(job_sources.settings, "tavily_api_key", "test-tavily-key", raising=False)
@@ -77,7 +77,7 @@ def test_tavily_web_search_maps_results_to_job_source_records(monkeypatch) -> No
 
 
 def test_tavily_web_search_filters_results_by_requested_company(monkeypatch) -> None:
-    import app.tools.job_sources as job_sources
+    import app.integrations.job_sources.sources as job_sources
 
     monkeypatch.setattr(job_sources.settings, "enable_tavily_job_search", True, raising=False)
     monkeypatch.setattr(job_sources.settings, "tavily_api_key", "test-tavily-key", raising=False)
