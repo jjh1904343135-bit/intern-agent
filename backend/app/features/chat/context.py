@@ -4,77 +4,48 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from app.features.memory.repository import AssistantMemoryRepository
-from app.features.memory.snapshot import MemorySnapshotExporter
+from app.core.settings import settings
+from app.features.memory.retrieval import MemoryRetriever
 
 
-AI_ASSISTANT_TYPE = "ai_assistant"
+AI_ASSISTANT_TYPE = "ai_assistant"  # Runtime trace label, not a long-term-memory namespace.
 
 
 class ChatContextAssembler:
-    """从数据库装配聊天需要的长期记忆；Markdown 只作为派生快照元数据。"""
+    """Assemble bounded memory context from documents and fresh database deltas."""
 
     def __init__(self, db: Session) -> None:
         self.db = db
+        self.retriever = MemoryRetriever(db, runtime_root=settings.memory_runtime_root)
 
-    def load_memory(self, *, user_id: str) -> dict[str, Any]:
+    def load_memory(
+        self, *, user_id: str, query: str, recent_messages: list[dict[str, Any]] | None = None
+    ) -> dict[str, Any]:
         try:
-            items = AssistantMemoryRepository(self.db).list_active(
-                user_id=user_id,
-                assistant_type=AI_ASSISTANT_TYPE,
-                limit=12,
+            return self.retriever.recall(
+                user_id=user_id, query=query, recent_messages=recent_messages or []
             )
         except Exception:
             self.db.rollback()
             return {
-                "assistant_type": AI_ASSISTANT_TYPE,
-                "count": 0,
-                "items": [],
-                "error": "memory_load_failed",
+                "count": 0, "soul_core": [], "rag_items": [], "delta_items": [],
+                "memory_snapshot": {"available": False, "item_count": 0, "char_count": 0},
+                "retrieval": {"strategy": "hybrid_bm25_dense_mmr", "error": "memory_load_failed"},
             }
-
-        safe_items = [
-            {
-                key: item.get(key)
-                for key in (
-                    "key",
-                    "memory_kind",
-                    "scope_type",
-                    "summary",
-                    "confidence",
-                    "source",
-                    "source_ref",
-                )
-            }
-            for item in items
-        ]
-        return {
-            "assistant_type": AI_ASSISTANT_TYPE,
-            "count": len(safe_items),
-            "items": safe_items,
-            "memory_snapshot": self._snapshot_metadata(user_id=user_id),
-        }
 
     @staticmethod
     def memory_text(memory: dict[str, Any]) -> str:
-        summaries = (
-            str(item.get("summary") or "")[:300]
-            for item in memory.get("items") or []
-            if item.get("summary")
-        )
-        return "\n".join(summaries)[:1800]
-
-    @staticmethod
-    def _snapshot_metadata(*, user_id: str) -> dict[str, Any]:
-        try:
-            exporter = MemorySnapshotExporter()
-            snapshot = exporter.read_snapshot(
-                user_id=user_id,
-                assistant_type=AI_ASSISTANT_TYPE,
-            )
-            return exporter.public_metadata(snapshot)
-        except Exception:
-            return {"available": False, "item_count": 0, "char_count": 0}
+        blocks: list[str] = []
+        soul = [str(item.get("content") or "").strip() for item in memory.get("soul_core") or []]
+        if soul:
+            blocks.append("[SOUL 核心交互规则]\n" + "\n".join(f"- {value}" for value in soul if value))
+        recalled = [str(item.get("content") or "").strip() for item in memory.get("rag_items") or []]
+        if recalled:
+            blocks.append("[Memory RAG 召回]\n" + "\n".join(f"- {value}" for value in recalled if value))
+        delta = [str(item.get("summary") or "").strip() for item in memory.get("delta_items") or []]
+        if delta:
+            blocks.append("[Dream 后新增记忆]\n" + "\n".join(f"- {value}" for value in delta if value))
+        return "\n\n".join(blocks)[: settings.memory_context_char_limit]
 
 
 __all__ = ["AI_ASSISTANT_TYPE", "ChatContextAssembler"]

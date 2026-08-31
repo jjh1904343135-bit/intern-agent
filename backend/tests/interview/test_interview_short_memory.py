@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import inspect
+
+import app.features.interviews.workflow as workflow_module
 from app.features.interviews.workflow import InterviewWorkflow
 
 
@@ -11,27 +14,23 @@ def test_interview_memory_scope_is_current_session_only() -> None:
     assert scope["compression"] == "agent_state.session_summary"
 
 
-def test_interview_memory_updates_do_not_write_long_term_repository(monkeypatch) -> None:
-    class FailingRepository:
-        def __init__(self, db) -> None:
-            self.db = db
+def test_interview_workflow_has_no_long_term_memory_dependency() -> None:
+    source = inspect.getsource(workflow_module)
+    assert "features.memory" not in source
+    assert "assistant_memories" not in source
 
-        def upsert(self, **kwargs):  # pragma: no cover - should never be called
-            raise AssertionError("interview assistant must not write long-term assistant_memories")
 
-    monkeypatch.setattr("app.features.interviews.workflow.AssistantMemoryRepository", FailingRepository)
+def test_interview_context_contains_current_session_state_only() -> None:
     service = InterviewWorkflow(interview_repository=None, job_repository=None, resume_repository=None)  # type: ignore[arg-type]
-
-    result = service._remember_interview_turn(
-        user_id="user-1",
-        session=type("Session", (), {"id": "s1", "job_id": "j1", "resume_id": "r1"})(),
-        next_status="summary",
-        agent_update={"agent_state": {"difficulty": 3}},
-        job=None,
+    session = type("Session", (), {
+        "id": "s1", "job_id": "j1", "resume_id": "r1",
+        "report": {"agent_state": {"difficulty": 3}},
+    })()
+    result = service._interview_session_memory(
+        session=session, job_id="j1", resume_id="r1",
     )
-
-    assert result["assistant_type"] == "interview_assistant"
-    assert result["count"] == 0
+    assert result["session_id"] == "s1"
+    assert result["agent_state"] == {"difficulty": 3}
     assert result["storage"] == "interview_sessions.report.agent_state"
 
 

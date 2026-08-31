@@ -7,11 +7,11 @@
 | 数据 | 事实来源 | 用途 | 是否进入模型上下文 |
 | --- | --- | --- | --- |
 | `chat_sessions` | PostgreSQL | 短期对话与 continue/regenerate | 最近 6 条安全截断历史 |
-| `assistant_memories` | PostgreSQL | 用户偏好、目标、确认事实 | 当前 assistant type（助手类型）的摘要 |
+| `assistant_memories` | PostgreSQL | 普通求职助手的用户偏好、目标、确认事实 | Dream 后增量与检索摘要 |
 | `knowledge_documents/chunks` + Qdrant | 文档导入 | RAG 技术证据 | 仅检索命中片段 |
 | `agent_runs/agent_steps` | Runtime Trace（运行轨迹） | 审计模型、工具和规则步骤 | 不作为回答记忆 |
 
-PostgreSQL 是会话和长期记忆的唯一事实来源。`USER.md/MEMORY.md/SOUL.md` 是数据库派生快照，不再反向拼接进聊天上下文。
+PostgreSQL 是会话和长期记忆的事实来源。`USER.md/MEMORY.md/SOUL.md` 是数据库派生的可检索语义视图，会通过 Memory RAG（记忆检索增强生成）参与聊天上下文，但不会反向覆盖数据库。完整实现见[记忆系统实现详解](04-memory-system-deep-dive.md)。
 
 ## 2. Memory（记忆）读写架构
 
@@ -31,9 +31,13 @@ flowchart TB
   HASH --> STATE[(memory_projection_states)]
   PROJ --> DREAM[DreamMemoryService]
   DREAM --> GIT[可选 Git 派生历史]
+  USER --> MR[MemoryRetriever（记忆检索器）]
+  MEMORY --> MR
+  SOUL --> MR
+  MR --> CTX
 ```
 
-箭头只有数据库指向 Markdown，没有 Markdown 指回运行上下文。这解决了旧结构的双写问题：以前消息可能同时写数据库、JSONL 和 Markdown，任何一次失败都会造成事实不一致。
+数据库单向生成 Markdown，Markdown 再作为检索语料进入上下文；它不具备反向写数据库的权限。这既避免双写事实冲突，又让三份文件真正参与运行。
 
 ## 3. 短期会话
 
@@ -49,23 +53,23 @@ flowchart TB
 
 `send/regenerate/continue` 都只写数据库。新代码不会再创建 `sessions/<id>.jsonl`，因此恢复历史只有一个可信来源。
 
-## 4. 长期事实与 assistant type（助手类型）隔离
+## 4. 长期事实与面试隔离
 
 `assistant_memories` 的关键维度：
 
 ```text
-user_id + assistant_type + scope_type + scope_id + key
+user_id + scope_type + scope_id + key
 ```
 
-`ai_assistant` 与 `interview_assistant` 不共享事实。普通求职偏好不能自动混入面试评分；面试中的薄弱项也不能未经确认变成聊天助手对用户的永久判断。
+只有普通求职聊天助手拥有长期记忆。`interview_assistant` 只是 Runtime Trace（运行轨迹）标签；面试只读取当前 `interview_sessions.report.agent_state`、本场简历和岗位，不连接长期记忆模块。
 
 Repository（仓库）支持：
 
 - `upsert`：同作用域同 key 更新；
-- `list_active`：按用户、助手类型和作用域读取；
+- `list_active`：按用户和业务作用域读取；
 - `stage_pending/confirm_pending`：敏感事实先暂存再确认；
 - `soft_delete`：软删除；
-- 超阈值压缩，但不跨 assistant type。
+- 超阈值压缩，并记录被压缩原子项的 `memory_ids` 供精确去重。
 
 上下文只使用 `summary` 等安全字段，不把任意 `value` 原样塞进 Prompt（提示词）。
 
@@ -74,13 +78,13 @@ Repository（仓库）支持：
 [MemorySnapshotExporter](../../backend/app/features/memory/snapshot.py) 读取数据库后生成：
 
 ```text
-runtime/memory/users/<user_uuid>/<assistant_type>/
+runtime/memory/users/<user_uuid>/
 ├── USER.md
 ├── MEMORY.md
 └── SOUL.md
 ```
 
-每个文件带 `source: database_projection`，只包含清洗后的摘要、类型、key 和最近会话索引，不包含完整聊天正文或秘密。
+每个文件带 `source: assistant_memories_projection`，只包含清洗后的摘要和可追溯 ID，不包含完整聊天正文或秘密。同一条记忆只属于一份文件：USER 保存用户事实，SOUL 保存交互规则，MEMORY 保存经历、方法和压缩历史。
 
 `DreamMemoryService` 的职责：
 
@@ -88,7 +92,8 @@ runtime/memory/users/<user_uuid>/<assistant_type>/
 2. 计算内容哈希；
 3. 更新 `memory_projection_states`；
 4. 有变化时提交这三个派生文件到工作区 Git；
-5. 提供日志和派生文件恢复点。
+5. 将文档片段向量化写入 Qdrant `memory_chunks`；
+6. 提供日志和派生文件恢复点。
 
 Restore（恢复）只恢复派生文件。下一次投影仍会依据数据库覆盖它们，所以 Git 历史不是长期事实源。后端 Docker 镜像显式安装 Git，因为 Dream 功能真实依赖它。
 
@@ -102,7 +107,6 @@ python -m app.commands.import_legacy_memory --runtime-root ./runtime
 
 ```json
 {
-  "assistant_type": "ai_assistant",
   "source": "legacy_file_memory",
   "key": "legacy::<sha256>",
   "source_ref": {"path": "...", "sha256": "..."}
@@ -255,7 +259,7 @@ pytest -q
 - 面试题目账本、追问、难度、终止与恢复；
 - 简历解析/评分/优化和规则降级；
 - 通知门禁、任务幂等、Telegram；
-- 数据库记忆隔离、派生快照和旧文件幂等导入；
+- 单一长期记忆仓库、面试会话隔离、Memory RAG、派生文档和旧文件幂等导入；
 - 一条 Workflow Run（工作流运行）与连续 Step（步骤）；
 - Runtime 不反向依赖 features，业务不直连 Provider。
 

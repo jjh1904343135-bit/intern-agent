@@ -33,7 +33,6 @@ def import_legacy_memory(*, runtime_root: str | Path) -> dict[str, int]:
                 key = f"legacy::{digest}"
                 if repository.exists(
                     user_id=user_id,
-                    assistant_type="ai_assistant",
                     scope_type="global",
                     key=key,
                 ):
@@ -41,7 +40,6 @@ def import_legacy_memory(*, runtime_root: str | Path) -> dict[str, int]:
                     continue
                 repository.upsert(
                     user_id=user_id,
-                    assistant_type="ai_assistant",
                     scope_type="global",
                     key=key,
                     memory_kind=record["kind"],
@@ -58,6 +56,8 @@ def import_legacy_memory(*, runtime_root: str | Path) -> dict[str, int]:
 def _records(path: Path) -> Iterable[dict[str, Any]]:
     if path.name != "history.jsonl":
         content = path.read_text(encoding="utf-8", errors="replace").strip()
+        if "version: memory_projection_v3" in content or 'source: "assistant_memories_projection"' in content:
+            return
         if content:
             yield {
                 "raw": f"{path.name}\n{content}",

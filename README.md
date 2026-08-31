@@ -105,6 +105,7 @@ docs/             学习文档与生成型评测报告
 2. [统一运行时与工具调用](docs/backend-agent-system/01-runtime-and-tool-calling.md)
 3. [按功能理解 Agent 工作流](docs/backend-agent-system/02-functional-agent-workflows.md)
 4. [记忆、RAG、安全与评测](docs/backend-agent-system/03-memory-rag-safety-and-evaluation.md)
+5. [记忆系统实现详解](docs/backend-agent-system/04-memory-system-deep-dive.md)
 
 保留的生成型报告：
 

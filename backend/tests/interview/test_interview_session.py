@@ -434,21 +434,16 @@ def test_interview_stream_tracks_current_question_state_and_can_finish() -> None
 
         with session_local() as session:
             user_id = session.execute(text("SELECT user_id FROM interview_sessions WHERE id = :session_id"), {"session_id": session_id}).scalar_one()
-            interview_memory_count = session.execute(
-                text("SELECT count(*) FROM assistant_memories WHERE user_id = :user_id AND assistant_type = 'interview_assistant' AND deleted_at IS NULL"),
+            long_term_memory_count = session.execute(
+                text("SELECT count(*) FROM assistant_memories WHERE user_id = :user_id"),
                 {"user_id": str(user_id)},
             ).scalar_one()
-            ai_count = session.execute(
-                text("SELECT count(*) FROM assistant_memories WHERE user_id = :user_id AND assistant_type = 'ai_assistant'"),
-                {"user_id": str(user_id)},
-            ).scalar_one()
-        assert interview_memory_count == 0
-        assert ai_count == 0
+        assert long_term_memory_count == 0
     finally:
         settings.llm_provider = original_provider
 
 
-def test_interview_stream_metadata_uses_interview_assistant_memory_namespace() -> None:
+def test_interview_stream_metadata_exposes_session_memory_only() -> None:
     original_provider = settings.llm_provider
     settings.llm_provider = "mock"
     headers, job_id, _resume_id = _prepare_user_and_job()
@@ -478,12 +473,11 @@ def test_interview_stream_metadata_uses_interview_assistant_memory_namespace() -
         assert metadata["memory_scope"]["short_term"] == "interview_sessions.report.agent_state"
         assert metadata["memory_scope"]["long_term"] is None
         assert metadata["memory_scope"]["compression"] == "agent_state.session_summary"
-        assert metadata["memory_updates"]["assistant_type"] == "interview_assistant"
-        assert metadata["memory_updates"]["storage"] == "interview_sessions.report.agent_state"
-        assert metadata["memory_snapshot"]["available"] is False
-        assert metadata["memory_snapshot"]["assistant_type"] == "interview_assistant"
-        assert metadata["memory_snapshot"]["path"] is None
-        assert "ai_assistant" not in json.dumps(metadata["memory_used"], ensure_ascii=False)
+        assert metadata["session_memory"]["session_id"] == session_id
+        assert metadata["session_memory"]["storage"] == "interview_sessions.report.agent_state"
+        assert "memory_used" not in metadata
+        assert "memory_updates" not in metadata
+        assert "memory_snapshot" not in metadata
     finally:
         settings.llm_provider = original_provider
 

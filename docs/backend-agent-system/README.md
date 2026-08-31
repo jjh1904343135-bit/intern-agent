@@ -7,6 +7,7 @@
 1. [统一 Runtime（运行时）与工具调用](01-runtime-and-tool-calling.md)
 2. [按功能理解工作流](02-functional-agent-workflows.md)
 3. [记忆、RAG（检索增强生成）、安全与评测](03-memory-rag-safety-and-evaluation.md)
+4. [记忆系统实现详解](04-memory-system-deep-dive.md)
 
 ## 1. 项目到底解决什么问题
 
@@ -221,5 +222,5 @@ pytest tests/quality -q
 1. 模型负责不确定判断，代码负责权限、状态与副作用。
 2. 只有真实发生的模型、工具和必要规则步骤才能进入 Runtime Trace（运行轨迹）。
 3. Agent（智能体）之间目前没有隐式通信；功能间通过数据库状态或显式 Handoff（交接数据）通信。
-4. PostgreSQL 是会话与长期记忆的唯一事实来源；Markdown 和 Git 是派生视图。
+4. PostgreSQL 是长期记忆的事实来源；Markdown 是可检索的派生语义视图，Git 记录其版本。
 5. 保留产品能力不等于保留所有旧抽象。删除重复 Planner（规划器）、复杂度判断和虚构 Agent 链，反而让每个功能的责任更清楚。

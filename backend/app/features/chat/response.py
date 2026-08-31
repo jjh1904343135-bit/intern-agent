@@ -74,7 +74,6 @@ class ChatResponseBuilder:
             },
             "memory_used": memory,
             "memory_updates": {
-                "assistant_type": AI_ASSISTANT_TYPE,
                 "storage": "assistant_memories",
                 "count": 0,
                 "items": [],

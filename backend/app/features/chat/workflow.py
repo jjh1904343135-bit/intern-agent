@@ -120,7 +120,11 @@ class ChatWorkflow:
                 return
 
         history = list(session.messages or [])
-        memory = self.context.load_memory(user_id=user_id)
+        memory = self.context.load_memory(
+            user_id=user_id,
+            query=effective_message,
+            recent_messages=history,
+        )
         route = self.route_policy.route(effective_message)
         turn = self.prompt_builder.build(
             message=effective_message,

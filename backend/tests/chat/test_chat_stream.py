@@ -382,7 +382,7 @@ def test_chat_stream_uses_knowledge_search_for_technical_questions(monkeypatch) 
         settings.llm_provider = original_provider
 
 
-def test_chat_stream_metadata_uses_ai_assistant_memory_namespace() -> None:
+def test_chat_stream_metadata_uses_single_long_term_memory_store() -> None:
     original_provider = settings.llm_provider
     settings.llm_provider = "mock"
     headers = _auth_headers_with_context()
@@ -404,19 +404,14 @@ def test_chat_stream_metadata_uses_ai_assistant_memory_namespace() -> None:
         assert metadata["assistant_type"] == "ai_assistant"
         assert metadata["memory_scope"]["short_term"] == "chat_sessions"
         assert metadata["memory_scope"]["long_term"] == "assistant_memories"
-        assert metadata["memory_updates"]["assistant_type"] == "ai_assistant"
         assert metadata["memory_updates"]["count"] == 0
         assert metadata["citation_protocol"]["version"] == "citation_v1"
         assert "interview_assistant" not in json.dumps(metadata["memory_used"], ensure_ascii=False)
 
         with session_local() as session:
             user_id = session.execute(text("SELECT user_id FROM chat_sessions WHERE id = :session_id"), {"session_id": session_id}).scalar_one()
-            ai_count = session.execute(
-                text("SELECT count(*) FROM assistant_memories WHERE user_id = :user_id AND assistant_type = 'ai_assistant'"),
-                {"user_id": str(user_id)},
-            ).scalar_one()
-            interview_count = session.execute(
-                text("SELECT count(*) FROM assistant_memories WHERE user_id = :user_id AND assistant_type = 'interview_assistant'"),
+            memory_count = session.execute(
+                text("SELECT count(*) FROM assistant_memories WHERE user_id = :user_id"),
                 {"user_id": str(user_id)},
             ).scalar_one()
 
@@ -428,7 +423,6 @@ def test_chat_stream_metadata_uses_ai_assistant_memory_namespace() -> None:
             / f"{session_id}.jsonl"
         )
         assert not session_memory_file.exists()
-        assert ai_count == 0
-        assert interview_count == 0
+        assert memory_count == 0
     finally:
         settings.llm_provider = original_provider

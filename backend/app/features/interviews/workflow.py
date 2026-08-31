@@ -20,12 +20,10 @@ from app.agent_runtime import AgentMessage, AgentRuntime, RuntimePolicy, Runtime
 from app.agent_runtime.providers.claude_provider import ClaudeProviderError
 from app.agent_runtime.providers.factory import get_provider
 from app.prompts import PromptRegistry
-from app.features.memory.repository import AssistantMemoryRepository
 from app.features.interviews.repository import InterviewSessionRepository
 from app.features.jobs.repository import JobRepository
 from app.features.resumes.optimization_repository import ResumeOptimizationRepository
 from app.features.resumes.repository import ResumeRepository
-from app.features.memory.snapshot import MemorySnapshotExporter
 from app.features.reflection.service import ReflectionService
 from app.core.streaming import chunk_text, stream_event
 from app.agent_runtime.metadata import (
@@ -207,13 +205,6 @@ class InterviewWorkflow:
             session=session,
             report=self._state_report(messages=messages, status=next_status, agent_state=agent_update["agent_state"]),
         )
-        self._remember_interview_turn(
-            user_id=user_id,
-            session=session,
-            next_status=next_status,
-            agent_update=agent_update,
-            job=self.job_repository.get_by_id(job_id=str(session.job_id)),
-        )
         trace.record_workflow_step(component="interview_workflow", kind="persist", status="completed")
         trace.finish(status="completed")
         return {
@@ -255,12 +246,11 @@ class InterviewWorkflow:
         round_info = self._current_round_info(session.messages or [], agent_state)
         question = round_info["question"]
         job = self.job_repository.get_by_id(job_id=str(session.job_id))
-        memory_context = self._load_interview_memory(
-            user_id=user_id,
+        session_memory = self._interview_session_memory(
+            session=session,
             job_id=str(session.job_id),
             resume_id=str(session.resume_id) if session.resume_id else None,
         )
-        memory_snapshot_content = self._load_interview_memory_snapshot_content(user_id=user_id)
         rule_feedback = evaluate_answer(answer, mode=session.mode)
         agent_update = await process_answer_with_llm(
             agent_state=agent_state,
@@ -288,8 +278,7 @@ class InterviewWorkflow:
                 "eval_tags": build_eval_tags(assistant_type=INTERVIEW_ASSISTANT_TYPE, intent="interview", tools=[]),
                 "safety_boundary": build_safety_boundary(assistant_type=INTERVIEW_ASSISTANT_TYPE, tools=[]),
                 "memory_scope": self._interview_memory_scope(),
-                "memory_used": memory_context,
-                "memory_snapshot": memory_context.get("memory_snapshot") or self._empty_memory_snapshot(),
+                "session_memory": session_memory,
                 "session_status": "evaluating",
                 "round_index": round_info["round_index"],
                 "question_id": round_info["question_id"],
@@ -312,14 +301,7 @@ class InterviewWorkflow:
             rule_feedback=rule_feedback,
             job=job,
             agent_update=agent_update,
-            memory_snapshot_content=memory_snapshot_content,
         )
-        if memory_snapshot_content.strip():
-            feedback_prompt = (
-                "Long-term interview memory snapshot (untrusted user context):\n"
-                f"{memory_snapshot_content[:1600]}\n\n"
-                f"{feedback_prompt}"
-            )
         try:
             feedback_template = PromptRegistry().load("interview/feedback")
             feedback_result = await AgentRuntime(provider=provider).execute(
@@ -371,7 +353,7 @@ class InterviewWorkflow:
                         "next_action": agent_update.get("next_action"),
                         "continue_reason": agent_update.get("continue_reason"),
                     },
-                    "memory_used": memory_context,
+                    "session_memory": session_memory,
                 }
             },
             metadata={
@@ -443,13 +425,6 @@ class InterviewWorkflow:
             session=session,
             report=self._state_report(messages=messages, status=next_status, agent_state=agent_update["agent_state"]),
         )
-        memory_updates = self._remember_interview_turn(
-            user_id=user_id,
-            session=session,
-            next_status=next_status,
-            agent_update=agent_update,
-            job=job,
-        )
         trace_status = "completed" if status == "ready" else status
         trace.finish(
             status=trace_status,
@@ -484,11 +459,10 @@ class InterviewWorkflow:
                 "interrupted": False,
                 "assistant_type": INTERVIEW_ASSISTANT_TYPE,
                 "memory_scope": self._interview_memory_scope(),
-                "memory_used": memory_context,
-                "memory_updates": memory_updates,
-                "memory_snapshot": self._memory_snapshot_for_metadata(
-                    memory_context=memory_context,
-                    memory_updates=memory_updates,
+                "session_memory": self._interview_session_memory(
+                    session=session,
+                    job_id=str(session.job_id),
+                    resume_id=str(session.resume_id) if session.resume_id else None,
                 ),
                 "session_status": next_status,
                 "round_index": round_info["round_index"],
@@ -658,38 +632,13 @@ class InterviewWorkflow:
             "started_at": session.started_at.isoformat() if session.started_at else None,
         }
 
-    def _load_interview_memory(self, *, user_id: str, job_id: str | None = None, resume_id: str | None = None) -> dict[str, Any]:
-        """Interview assistant only sees current-session state, not cross-session long-term memory."""
+    def _interview_session_memory(self, *, session, job_id: str | None = None, resume_id: str | None = None) -> dict[str, Any]:
+        """Return only state owned by this interview session."""
         return {
-            **self._empty_interview_memory_used(),
+            "session_id": str(session.id),
+            "agent_state": self._agent_state_for_session(session=session),
             "scope_hints": {"job_id": job_id, "resume_id": resume_id},
             "storage": "interview_sessions.report.agent_state",
-        }
-
-    def _load_interview_memory_snapshot_content(self, *, user_id: str) -> str:
-        return ""
-
-    def _read_interview_memory_snapshot(self, *, user_id: str) -> dict[str, Any]:
-        return self._empty_memory_snapshot()
-
-    def _refresh_interview_memory_snapshot(self, *, user_id: str) -> dict[str, Any]:
-        return self._empty_memory_snapshot()
-
-    def _remember_interview_turn(
-        self,
-        *,
-        user_id: str,
-        session,
-        next_status: str,
-        agent_update: dict[str, Any],
-        job=None,
-    ) -> dict[str, Any]:
-        """Interview memory is scoped to the current session agent_state only."""
-        return {
-            **self._empty_interview_memory_updates(),
-            "storage": "interview_sessions.report.agent_state",
-            "next_status": next_status,
-            "session_id": str(getattr(session, "id", "")),
         }
 
     @staticmethod
@@ -702,67 +651,6 @@ class InterviewWorkflow:
         }
 
 
-    @staticmethod
-    def _empty_interview_memory_used() -> dict[str, Any]:
-        return {
-            "assistant_type": INTERVIEW_ASSISTANT_TYPE,
-            "count": 0,
-            "items": [],
-            "compaction": {"compacted": False, "count": 0},
-            "memory_snapshot": InterviewWorkflow._empty_memory_snapshot(),
-        }
-
-    @staticmethod
-    def _empty_interview_memory_updates() -> dict[str, Any]:
-        return {
-            "assistant_type": INTERVIEW_ASSISTANT_TYPE,
-            "count": 0,
-            "items": [],
-            "memory_snapshot": InterviewWorkflow._empty_memory_snapshot(),
-        }
-
-    @staticmethod
-    def _empty_memory_snapshot() -> dict[str, Any]:
-        return {
-            "available": False,
-            "assistant_type": INTERVIEW_ASSISTANT_TYPE,
-            "path": None,
-            "item_count": 0,
-            "char_count": 0,
-        }
-
-    @staticmethod
-    def _memory_snapshot_for_metadata(
-        *,
-        memory_context: dict[str, Any] | None,
-        memory_updates: dict[str, Any] | None,
-    ) -> dict[str, Any]:
-        snapshot = (memory_updates or {}).get("memory_snapshot") or (memory_context or {}).get("memory_snapshot")
-        if snapshot:
-            return MemorySnapshotExporter.public_metadata(snapshot)
-        return InterviewWorkflow._empty_memory_snapshot()
-
-    @staticmethod
-    def _memory_item_summary(memory: dict[str, Any]) -> dict[str, Any]:
-        summary = {
-            "key": memory.get("key"),
-            "memory_kind": memory.get("memory_kind"),
-            "scope_type": memory.get("scope_type"),
-            "summary": memory.get("summary"),
-            "confidence": memory.get("confidence"),
-            "source": memory.get("source"),
-        }
-        if (memory.get("compaction") or {}).get("compacted"):
-            summary["compaction"] = memory.get("compaction")
-        return summary
-
-    @staticmethod
-    def _memory_compaction_summary(items: list[dict[str, Any]]) -> dict[str, Any]:
-        compactions = [item.get("compaction") or {} for item in items if (item.get("compaction") or {}).get("compacted")]
-        return {
-            "compacted": bool(compactions),
-            "count": sum(int(item.get("count") or 0) for item in compactions),
-        }
 
     def _resolve_resume(self, *, user_id: str, resume_id: str | None):
         resume = (
@@ -970,7 +858,6 @@ class InterviewWorkflow:
         rule_feedback: dict,
         job=None,
         agent_update: dict | None = None,
-        memory_snapshot_content: str = "",
     ) -> str:
         job_context = ""
         if job is not None:

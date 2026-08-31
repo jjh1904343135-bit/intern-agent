@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from datetime import datetime
-
 from sqlalchemy import text
 
 from app.core.database import session_local
@@ -10,262 +8,76 @@ from app.features.memory.repository import AssistantMemoryRepository
 
 def _reset_memory_data() -> None:
     with session_local() as session:
-        session.execute(text("DELETE FROM assistant_memories"))
-        session.execute(text("DELETE FROM chat_sessions"))
-        session.execute(text("DELETE FROM interview_sessions"))
-        session.execute(text("DELETE FROM applications"))
-        session.execute(text("DELETE FROM resume_optimization_reports"))
-        session.execute(text("DELETE FROM resumes"))
-        session.execute(text("DELETE FROM jobs"))
-        session.execute(text("DELETE FROM users"))
+        for table in (
+            "memory_projection_states", "assistant_memories", "chat_sessions", "interview_sessions",
+            "applications", "resume_optimization_reports", "resumes", "jobs", "users",
+        ):
+            session.execute(text(f"DELETE FROM {table}"))
         session.commit()
 
 
 def _create_user() -> str:
     with session_local() as session:
-        user_id = session.execute(
-            text(
-                """
-                INSERT INTO users (email, password_hash, name, quota_reset_at, created_at)
-                VALUES ('memory@example.com', 'hash', 'Memory User', now(), now())
-                RETURNING id
-                """
-            )
-        ).scalar_one()
+        user_id = session.execute(text("""
+            INSERT INTO users (email, password_hash, name, quota_reset_at, created_at)
+            VALUES ('memory@example.com', 'hash', 'Memory User', now(), now()) RETURNING id
+        """)).scalar_one()
         session.commit()
         return str(user_id)
 
 
-def test_assistant_memories_are_isolated_by_assistant_type() -> None:
+def test_memory_upsert_has_one_career_assistant_namespace_and_keeps_business_scope() -> None:
     _reset_memory_data()
     user_id = _create_user()
-
     with session_local() as session:
         repository = AssistantMemoryRepository(session)
         repository.upsert(
-            user_id=user_id,
-            assistant_type="ai_assistant",
-            scope_type="global",
-            key="target_role",
-            memory_kind="preference",
-            value={"role": "Java 后端"},
-            summary="偏好 Java 后端岗位",
-            confidence=0.9,
-            source="chat",
+            user_id=user_id, scope_type="global", key="target_city", memory_kind="preference",
+            value={"city": "北京"}, summary="目标城市北京", confidence=0.6, source="chat",
         )
         repository.upsert(
-            user_id=user_id,
-            assistant_type="interview_assistant",
-            scope_type="global",
-            key="target_role",
-            memory_kind="interview_pattern",
-            value={"weakness": "回答缺少量化指标"},
-            summary="面试回答缺少量化指标",
-            confidence=0.8,
-            source="interview",
+            user_id=user_id, scope_type="global", key="target_city", memory_kind="preference",
+            value={"city": "上海"}, summary="目标城市上海", confidence=0.8, source="chat",
         )
+        rows = repository.list_active(user_id=user_id)
+        columns = {row[0] for row in session.execute(text("""
+            SELECT column_name FROM information_schema.columns WHERE table_name = 'assistant_memories'
+        """))}
+    assert len(rows) == 1
+    assert rows[0]["value"] == {"city": "上海"}
+    assert "assistant_type" not in columns
 
-        ai_memories = repository.list_active(user_id=user_id, assistant_type="ai_assistant")
-        interview_memories = repository.list_active(user_id=user_id, assistant_type="interview_assistant")
 
-    assert [memory["summary"] for memory in ai_memories] == ["偏好 Java 后端岗位"]
-    assert [memory["summary"] for memory in interview_memories] == ["面试回答缺少量化指标"]
-
-
-def test_assistant_memory_upsert_updates_same_scope_without_cross_pollution() -> None:
+def test_memory_compaction_records_source_memory_ids_for_exact_deduplication() -> None:
     _reset_memory_data()
     user_id = _create_user()
-
     with session_local() as session:
-        repository = AssistantMemoryRepository(session)
-        repository.upsert(
-            user_id=user_id,
-            assistant_type="ai_assistant",
-            scope_type="global",
-            key="target_city",
-            memory_kind="preference",
-            value={"city": "北京"},
-            summary="目标城市北京",
-            confidence=0.6,
-            source="chat",
-        )
-        repository.upsert(
-            user_id=user_id,
-            assistant_type="ai_assistant",
-            scope_type="global",
-            key="target_city",
-            memory_kind="preference",
-            value={"city": "上海"},
-            summary="目标城市上海",
-            confidence=0.7,
-            source="chat",
-        )
-
-        memories = repository.list_active(user_id=user_id, assistant_type="ai_assistant")
-
-    assert len(memories) == 1
-    assert memories[0]["value"] == {"city": "上海"}
-    assert memories[0]["summary"] == "目标城市上海"
-
-
-def test_assistant_memory_soft_delete_does_not_affect_other_assistant() -> None:
-    _reset_memory_data()
-    user_id = _create_user()
-
-    with session_local() as session:
-        repository = AssistantMemoryRepository(session)
-        repository.upsert(
-            user_id=user_id,
-            assistant_type="ai_assistant",
-            scope_type="global",
-            key="target_role",
-            memory_kind="preference",
-            value={"role": "产品经理"},
-            summary="偏好产品经理",
-            confidence=0.9,
-            source="chat",
-        )
-        repository.upsert(
-            user_id=user_id,
-            assistant_type="interview_assistant",
-            scope_type="global",
-            key="target_role",
-            memory_kind="interview_pattern",
-            value={"role": "产品经理"},
-            summary="产品岗面试表达偏泛",
-            confidence=0.8,
-            source="interview",
-        )
-        repository.soft_delete(user_id=user_id, assistant_type="ai_assistant", key="target_role", deleted_at=datetime.utcnow())
-
-        ai_memories = repository.list_active(user_id=user_id, assistant_type="ai_assistant")
-        interview_memories = repository.list_active(user_id=user_id, assistant_type="interview_assistant")
-
-    assert ai_memories == []
-    assert len(interview_memories) == 1
-    assert interview_memories[0]["summary"] == "产品岗面试表达偏泛"
-
-
-def test_assistant_memory_auto_compacts_old_items_without_cross_assistant_pollution() -> None:
-    _reset_memory_data()
-    user_id = _create_user()
-
-    with session_local() as session:
-        repository = AssistantMemoryRepository(session, compaction_threshold=3, compaction_batch_size=2)
+        repository = AssistantMemoryRepository(session, compaction_threshold=2, compaction_batch_size=2)
         for index in range(3):
-            repository.upsert(
-                user_id=user_id,
-                assistant_type="ai_assistant",
-                scope_type="global",
-                key=f"preference_{index}",
-                memory_kind="preference",
-                value={"index": index},
-                summary=f"preference {index}",
-                confidence=0.6,
-                source="chat",
+            result = repository.upsert(
+                user_id=user_id, scope_type="global", key=f"fact_{index}", memory_kind="episode",
+                value={"index": index}, summary=f"经历 {index}", confidence=0.7, source="chat",
             )
-
-        compacting_write = repository.upsert(
-            user_id=user_id,
-            assistant_type="ai_assistant",
-            scope_type="global",
-            key="preference_3",
-            memory_kind="preference",
-            value={"index": 3},
-            summary="preference 3",
-            confidence=0.6,
-            source="chat",
-        )
-        repository.upsert(
-            user_id=user_id,
-            assistant_type="interview_assistant",
-            scope_type="global",
-            key="interview_marker",
-            memory_kind="interview_pattern",
-            value={"weakness": "too short"},
-            summary="interview memory should stay separate",
-            confidence=0.8,
-            source="interview",
-        )
-
-        ai_memories = repository.list_active(user_id=user_id, assistant_type="ai_assistant", limit=20)
-        interview_memories = repository.list_active(user_id=user_id, assistant_type="interview_assistant", limit=20)
-        deleted_count = session.execute(
-            text(
-                """
-                SELECT count(*)
-                FROM assistant_memories
-                WHERE user_id = :user_id
-                  AND assistant_type = 'ai_assistant'
-                  AND deleted_at IS NOT NULL
-                """
-            ),
-            {"user_id": user_id},
-        ).scalar_one()
-
-    compressed = [memory for memory in ai_memories if memory["memory_kind"] == "compressed_summary"]
-    ordinary = [memory for memory in ai_memories if memory["memory_kind"] != "compressed_summary"]
-    assert compacting_write["compaction"]["compacted"] is True
-    assert compacting_write["compaction"]["count"] == 2
-    assert len(compressed) == 1
-    assert len(ordinary) <= 3
-    assert compressed[0]["value"]["item_count"] == 2
-    assert compressed[0]["value"]["items"][0]["summary"] == "preference 0"
-    assert deleted_count == 2
-    assert [memory["key"] for memory in interview_memories] == ["interview_marker"]
+        active = repository.list_active(user_id=user_id, limit=20)
+    compressed = next(item for item in active if item["memory_kind"] == "compressed_summary")
+    assert result["compaction"]["compacted"] is True
+    assert len(compressed["source_ref"]["memory_ids"]) == 2
+    assert all(item.get("id") for item in compressed["value"]["items"])
 
 
-def test_pending_memory_is_hidden_until_confirmed_and_keeps_source_ref() -> None:
+def test_pending_memory_is_hidden_until_confirmed() -> None:
     _reset_memory_data()
     user_id = _create_user()
-
     with session_local() as session:
         repository = AssistantMemoryRepository(session)
         pending = repository.stage_pending(
-            user_id=user_id,
-            assistant_type="ai_assistant",
-            scope_type="global",
-            key="target_role",
-            memory_kind="preference",
-            value={"role": "Java Backend Intern"},
-            summary="prefers Java backend internships",
-            confidence=0.82,
-            source="chat_turn",
-            source_ref={
-                "kind": "chat_turn",
-                "request_id": "req-1",
-                "agent_run_id": "chat-1",
-                "message_id": "user-1",
-            },
+            user_id=user_id, scope_type="global", key="target_role", memory_kind="preference",
+            value={"role": "Java 后端实习"}, summary="目标 Java 后端实习", source="chat_turn",
+            source_ref={"message_id": "user-1"},
         )
-
-        active_before = repository.list_active(user_id=user_id, assistant_type="ai_assistant")
-        confirmed = repository.confirm_pending(
-            user_id=user_id,
-            assistant_type="ai_assistant",
-            pending_id=pending["id"],
-        )
-        active_after = repository.list_active(user_id=user_id, assistant_type="ai_assistant")
-        pending_count = session.execute(
-            text(
-                """
-                SELECT count(*)
-                FROM assistant_memories
-                WHERE user_id = :user_id
-                  AND assistant_type = 'ai_assistant'
-                  AND memory_kind = 'pending'
-                  AND deleted_at IS NULL
-                """
-            ),
-            {"user_id": user_id},
-        ).scalar_one()
-
-    assert pending["memory_kind"] == "pending"
-    assert pending["source_ref"]["request_id"] == "req-1"
-    assert active_before == []
+        assert repository.list_active(user_id=user_id) == []
+        confirmed = repository.confirm_pending(user_id=user_id, pending_id=pending["id"])
+        active = repository.list_active(user_id=user_id)
     assert confirmed["key"] == "target_role"
-    assert confirmed["memory_kind"] == "preference"
-    assert confirmed["value"] == {"role": "Java Backend Intern"}
-    assert confirmed["source_ref"]["agent_run_id"] == "chat-1"
-    assert [memory["key"] for memory in active_after] == ["target_role"]
-    assert pending_count == 0
+    assert confirmed["source_ref"]["message_id"] == "user-1"
+    assert [item["key"] for item in active] == ["target_role"]

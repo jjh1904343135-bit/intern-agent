@@ -396,7 +396,7 @@ class ProactiveNotificationService:
             latest_resume = None
         resume_context = _resume_context(latest_resume)
         try:
-            memories = AssistantMemoryRepository(self.db).list_active(user_id=user_id, assistant_type="ai_assistant", limit=20)
+            memories = AssistantMemoryRepository(self.db).list_active(user_id=user_id, limit=20)
         except Exception as exc:
             logger.debug("Failed to load memory context for proactive notification: %s", exc)
             memories = []

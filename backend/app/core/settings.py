@@ -19,12 +19,14 @@ class Settings(BaseSettings):
     refresh_token_expire_days: int = 7
     resume_storage_dir: str = "/app/runtime/resumes"
     ai_assistant_memory_dir: str = "/app/runtime/ai_assistant_memory"
+    memory_runtime_root: str = "/app/runtime"
     resume_worker_interval_seconds: int = 2
     qdrant_url: str = "http://qdrant:6333"
     qdrant_api_key: str | None = None
     qdrant_jobs_collection: str = "jobs"
     qdrant_resumes_collection: str = "resumes"
     qdrant_knowledge_collection: str = "knowledge_chunks"
+    qdrant_memory_collection: str = "memory_chunks"
     fastembed_model: str = "BAAI/bge-small-en-v1.5"
     embedding_provider: str = "dashscope"
     embedding_model: str = "text-embedding-v4"
@@ -63,6 +65,9 @@ class Settings(BaseSettings):
     dream_max_batch_size: int = 20
     dream_max_iterations: int = 15
     dream_model_override: str | None = None
+    memory_rag_limit: int = 5
+    memory_mmr_lambda: float = 0.75
+    memory_context_char_limit: int = 2400
     serpapi_api_key: str | None = None
     apify_token: str | None = None
     enable_tavily_job_search: bool = False

@@ -101,3 +101,34 @@ def search_similar_points(*, collection_name: str, vector: list[float], limit: i
         limit=limit,
         with_payload=True,
     )
+
+
+def delete_points_by_payload(*, collection_name: str, key: str, value: str) -> None:
+    client = get_qdrant_client()
+    collections = {item.name for item in client.get_collections().collections}
+    if collection_name not in collections:
+        return
+    client.delete(
+        collection_name=collection_name,
+        points_selector=models.FilterSelector(
+            filter=models.Filter(
+                must=[models.FieldCondition(key=key, match=models.MatchValue(value=value))]
+            )
+        ),
+        wait=True,
+    )
+
+
+def search_similar_points_filtered(
+    *, collection_name: str, vector: list[float], filter_key: str, filter_value: str, limit: int = 10
+) -> list[models.ScoredPoint]:
+    client = get_qdrant_client()
+    return client.search(
+        collection_name=collection_name,
+        query_vector=vector,
+        query_filter=models.Filter(
+            must=[models.FieldCondition(key=filter_key, match=models.MatchValue(value=filter_value))]
+        ),
+        limit=limit,
+        with_payload=True,
+    )
