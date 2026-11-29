@@ -28,3 +28,14 @@ def test_open_schema_contract_is_injected_into_system_prompt():
     closed = {**schema, "additionalProperties": False}
     payload = provider._payload([AgentMessage(role="system", content="sys")], tools=None, response_schema=closed, stream=False, kwargs={})
     assert payload["format"] is closed and payload["messages"][0]["content"] == "sys"
+
+
+def test_all_provider_errors_share_a_base_so_business_fallbacks_catch_them():
+    # 回归：业务代码只捕获 ClaudeProviderError，切到 Ollama 后供应商故障不再被兜底
+    from app.agent_runtime.providers.base import ProviderError
+    from app.agent_runtime.providers.claude_provider import ClaudeProviderError
+    from app.agent_runtime.providers.ollama_provider import OllamaProviderError
+    from app.agent_runtime.providers.openai_compatible_provider import CompatibleProviderError
+
+    for error in (OllamaProviderError("x", error_type="network_error"), ClaudeProviderError("x", error_type="config"), CompatibleProviderError("x")):
+        assert isinstance(error, ProviderError) and error.message == "x"

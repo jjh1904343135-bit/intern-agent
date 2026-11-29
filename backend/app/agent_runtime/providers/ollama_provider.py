@@ -17,7 +17,7 @@ from uuid import uuid4
 import httpx
 
 from app.agent_runtime.contracts import AgentMessage, ModelTurn, StreamChunk, ToolCall, ToolSpec
-from app.agent_runtime.providers.base import LLMProvider
+from app.agent_runtime.providers.base import LLMProvider, ProviderError
 from app.core.settings import settings
 
 
@@ -53,11 +53,9 @@ def _with_schema_instruction(messages: list[AgentMessage], schema: dict[str, Any
     return [AgentMessage(role="system", content=instruction.strip()), *result]
 
 
-class OllamaProviderError(RuntimeError):
+class OllamaProviderError(ProviderError):
     def __init__(self, message: str, *, error_type: str = "provider_error") -> None:
-        super().__init__(message)
-        self.message = message
-        self.error_type = error_type
+        super().__init__(message, error_type)
 
 
 class OllamaProvider(LLMProvider):

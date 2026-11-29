@@ -8,14 +8,12 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from app.agent_runtime.providers.base import LLMProvider
+from app.agent_runtime.providers.base import LLMProvider, ProviderError
 from app.core.settings import settings
 
 
-@dataclass
-class ClaudeProviderError(Exception):
-    message: str
-    error_type: str = "provider_error"
+class ClaudeProviderError(ProviderError):
+    pass
 
 
 class ClaudeProvider(LLMProvider):

@@ -7,7 +7,7 @@ from typing import Any
 from uuid import uuid4
 
 from app.agent_runtime import AgentMessage, AgentRuntime, RuntimePolicy, RuntimeRequest, SqlRuntimeTrace
-from app.agent_runtime.providers.claude_provider import ClaudeProviderError
+from app.agent_runtime.providers.base import ProviderError
 from app.agent_runtime.providers.factory import get_provider
 from app.prompts import PromptRegistry
 from app.features.jobs.repository import JobRepository
@@ -186,7 +186,7 @@ class ResumeOptimizationWorkflow:
             trace.finish(status="completed", provider=result.provider, model=result.model)
             source = provider.name
             status = "ready"
-        except (ClaudeProviderError, LLMJsonError, ValueError, TypeError, RuntimeError) as exc:
+        except (ProviderError, LLMJsonError, ValueError, TypeError, RuntimeError) as exc:
             error_message = str(exc)
 
         if plan:

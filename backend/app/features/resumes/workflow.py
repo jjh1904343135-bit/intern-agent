@@ -8,7 +8,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from app.agent_runtime import AgentMessage, AgentRuntime, RuntimePolicy, RuntimeRequest, SqlRuntimeTrace
-from app.agent_runtime.providers.claude_provider import ClaudeProviderError
+from app.agent_runtime.providers.base import ProviderError
 from app.agent_runtime.providers.factory import get_provider
 from app.core.settings import settings
 from app.prompts import PromptRegistry
@@ -137,7 +137,7 @@ class ResumeWorkflow:
             payload = extract_json_object(result.content)
             normalized = self._normalize_parsed_content(payload=payload, fallback=fallback, raw_text=raw_text, file_name=file_name)
             return normalized
-        except (ClaudeProviderError, LLMJsonError, RuntimeError, ValueError, TypeError):
+        except (ProviderError, LLMJsonError, RuntimeError, ValueError, TypeError):
             return fallback
 
     async def build_score_report(self, *, file_name: str, parsed_content: dict, trace: SqlRuntimeTrace | None = None, run_key: str | None = None) -> dict:
@@ -181,7 +181,7 @@ class ResumeWorkflow:
             if self._looks_invalid_review(report=normalized, parsed_content=parsed_content):
                 return fallback
             return normalized
-        except (ClaudeProviderError, LLMJsonError, RuntimeError, ValueError, TypeError):
+        except (ProviderError, LLMJsonError, RuntimeError, ValueError, TypeError):
             return fallback
 
     @classmethod

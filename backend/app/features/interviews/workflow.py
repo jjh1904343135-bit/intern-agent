@@ -20,7 +20,7 @@ from app.features.interviews.engine import (
     process_answer_with_llm,
 )
 from app.agent_runtime import AgentMessage, AgentRuntime, RuntimePolicy, RuntimeRequest, SqlRuntimeTrace
-from app.agent_runtime.providers.claude_provider import ClaudeProviderError
+from app.agent_runtime.providers.base import ProviderError
 from app.agent_runtime.providers.factory import get_provider
 from app.prompts import PromptRegistry
 from app.features.interviews.repository import InterviewSessionRepository
@@ -324,9 +324,9 @@ class InterviewWorkflow:
                 )
             )
             if feedback_result.status != "completed":
-                raise ClaudeProviderError(feedback_result.finish_reason, error_type="runtime")
+                raise ProviderError(feedback_result.finish_reason, error_type="runtime")
             final_text = feedback_result.content
-        except ClaudeProviderError as exc:
+        except ProviderError as exc:
             status = "fallback"
             source = "fallback_rule"
             issues.append(exc.message)
@@ -840,8 +840,8 @@ class InterviewWorkflow:
             if own_trace:
                 active_trace.finish(status=result.status, provider=result.provider, model=result.model, error_code=None if result.status == "completed" else result.finish_reason)
             if result.status != "completed":
-                raise ClaudeProviderError(result.finish_reason, error_type="runtime")
-        except ClaudeProviderError:
+                raise ProviderError(result.finish_reason, error_type="runtime")
+        except ProviderError:
             return rule_feedback
 
         return {

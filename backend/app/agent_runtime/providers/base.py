@@ -7,6 +7,16 @@ from typing import Any
 from app.agent_runtime.contracts import AgentMessage, ModelTurn, StreamChunk, ToolCall, ToolSpec
 
 
+class ProviderError(RuntimeError):
+    """所有模型供应商错误的基类。业务代码只捕获它，不依赖具体供应商（之前捕获 ClaudeProviderError，
+    切到 Ollama 后供应商故障不再被兜底，直接把请求打挂）。"""
+
+    def __init__(self, message: str = "", error_type: str = "provider_error") -> None:
+        super().__init__(message)
+        self.message = message
+        self.error_type = error_type
+
+
 class LLMProvider(ABC):
     """Provider abstraction kept stable from Day 1 so model vendors can be swapped later."""
 

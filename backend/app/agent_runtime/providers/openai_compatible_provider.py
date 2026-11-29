@@ -7,14 +7,12 @@ from typing import Any
 
 import httpx
 
-from app.agent_runtime.providers.base import LLMProvider
+from app.agent_runtime.providers.base import LLMProvider, ProviderError
 from app.agent_runtime.contracts import AgentMessage, ModelTurn, ToolCall, ToolSpec
 
 
-@dataclass
-class CompatibleProviderError(Exception):
-    message: str
-    error_type: str = "provider_error"
+class CompatibleProviderError(ProviderError):
+    pass
 
 
 class OpenAICompatibleProvider(LLMProvider):
