@@ -4,6 +4,8 @@
 
 后端重点不是堆叠“Agent”名称，而是实现一套可约束、可追踪、可评测的统一 Agent Runtime（Agent 运行时）。聊天模型能够自主调用只读工具；所有写数据库和外部发送操作仍由显式 API 或确定性服务控制。
 
+> **架构与设计决策**：见 [docs/architecture/README.md](docs/architecture/README.md)（问题 → 方案 → 实测证据）。
+
 ## 主要功能
 
 - AI 求职聊天：岗位、简历、投递、技术知识和职业建议。
@@ -77,10 +79,15 @@ npm run build
 Agent 与 RAG 评测：
 
 ```powershell
+# 模型在环 Agent 评测（真实模型跑完整链路，按轨迹判分）
+docker compose exec api python -m evals.agent.run_live_agent_eval --provider ollama
+# 离线契约评测（不调用模型）
 docker compose exec api python -m evals.agent.run_agent_eval
+# RAG 检索消融
 docker compose exec api python -m evals.rag.eval_knowledge_rag --ablation
-docker compose exec api python -m evals.rag.eval_knowledge_rag --generate-answers
 ```
+
+当前结果：qwen3.8:27b 在 18 条 Agent 用例上 100% 通过（v1 为 78%），见 [docs/evaluation/live-agent-eval-qwen3.8-27b.md](docs/evaluation/live-agent-eval-qwen3.8-27b.md)。
 
 RAG 评测前必须配置 Embedding Provider（向量模型供应器）并导入知识库；否则只能验证 PostgreSQL 关键词检索，不能代表完整混合检索效果。
 
@@ -88,7 +95,8 @@ RAG 评测前必须配置 Embedding Provider（向量模型供应器）并导入
 
 ```text
 backend/app/
-  core/            配置、数据库、鉴权和通用协议
+  core/            配置、数据库、鉴权、错误/日志/限流中间件
+  jobs/            arq 异步任务与 cron
   agent_runtime/   唯一模型执行、工具循环、Provider 和 Trace
   features/        按 chat/resumes/interviews/... 组织的业务纵向切片
   integrations/    Embedding、Qdrant、岗位源和文档解析适配器
@@ -96,7 +104,7 @@ backend/app/
   commands/        导入、索引和初始化命令
 frontend/         Next.js 前端
 skills/           Runtime 工具契约与诊断脚本
-docs/             学习文档与生成型评测报告
+docs/             架构说明、评测报告、MCP 接入、学习文档
 ```
 
 ## 学习文档
@@ -112,9 +120,17 @@ docs/             学习文档与生成型评测报告
 - [Agent / RAG 评测报告](docs/evaluation/agent-rag-eval-report.md)
 - [面试 Agent 场景报告](docs/evaluation/interview-agent-story.md)
 
+## 本地模型与 MCP
+
+- 主力模型：本地 Ollama（`LLM_PROVIDER=ollama`，`OLLAMA_BASE_URL`，`OLLAMA_MODEL=qwen3.8:27b`），原生 function calling + 流式。
+- Worker：`arq app.jobs.worker.WorkerSettings`（compose 中的 `worker` 服务）。
+- MCP：`python -m app.mcp_server`，接入 Claude Desktop 见 [docs/mcp/README.md](docs/mcp/README.md)。
+- 可观测：`docker compose -f docker-compose.yml -f docker-compose.observability.yml up -d` 启动 Langfuse。
+
 ## 安全边界
 
-- 模型自主工具仅限只读。
+- 写操作分级：低风险（提醒、收藏、记忆）直接执行；高风险（修改投递状态）必须用户审批后从断点恢复执行。
+- 输出护栏拦截“声称完成了实际没做的操作”与“无数据时编造岗位”。
 - 不自动向外部招聘平台投递。
 - 不绕过登录、验证码或反爬机制。
 - 检索内容按不可信参考材料处理。
