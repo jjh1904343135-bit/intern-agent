@@ -21,6 +21,21 @@ from app.agent_runtime.providers.base import LLMProvider
 from app.core.settings import settings
 
 
+def ollama_format(schema: dict[str, Any]) -> dict[str, Any] | str:
+    """决定 Ollama ``format`` 参数。
+
+    Ollama 用 schema 做**约束解码**：schema 中没有声明的字段根本不会被生成。很多调用方的 schema
+    只列了“需要校验的字段”（例如只声明 ``explanation``，下游却还读 ``matched_skills``），直接透传会让
+    这些字段永远缺失（真实模型测试中发现面试官的 next_question 一直为空）。
+
+    规则：调用方在顶层显式写 ``additionalProperties: false``，表示“这就是全部字段”，才透传做严格约束解码；
+    否则用 ``"json"``——保证输出合法 JSON 而不限制字段，必填字段仍由 Runtime 校验。
+    """
+    if isinstance(schema, dict) and schema.get("additionalProperties") is False:
+        return schema
+    return "json"
+
+
 class OllamaProviderError(RuntimeError):
     def __init__(self, message: str, *, error_type: str = "provider_error") -> None:
         super().__init__(message)
@@ -108,7 +123,7 @@ class OllamaProvider(LLMProvider):
         if tools:
             payload["tools"] = [tool.to_provider_dict() for tool in tools]
         if response_schema:
-            payload["format"] = response_schema
+            payload["format"] = ollama_format(response_schema)
         return payload
 
     @staticmethod

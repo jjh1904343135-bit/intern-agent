@@ -4,6 +4,7 @@ import json
 import re
 from typing import Any
 
+from app.agent_runtime.tools import tool_specs_for_names
 from app.agent_runtime import AgentMessage, AgentRuntime, RuntimePolicy, RuntimeRequest
 from app.features.interviews.state_models import AnswerSignals, EvaluationState
 from app.features.interviews.signals import _extract_all_skills
@@ -12,12 +13,78 @@ from app.prompts import PromptRegistry
 from app.utils.llm_json import LLMJsonError, extract_json_object
 
 
-class InterviewAnswerEvaluationTask:
-    """LLM-first answer evaluator; deterministic scoring is only a fallback."""
+# 面试官 Agent 可用的只读工具：查知识库核对技术事实、读简历核对候选人自述。
+INTERVIEWER_TOOLS = ("knowledge_search", "resume_profile")
 
-    def __init__(self, *, provider: LLMProvider, enabled: bool = True) -> None:
+INTERVIEWER_AGENT_GUIDANCE = (
+    "\n\n你可以先调用工具收集证据再评分："
+    "候选人回答涉及具体技术原理时，用 knowledge_search 查参考答案核对正确性；"
+    "回答提到项目经历时，可用 resume_profile 核对是否与简历一致。"
+    "简单的行为题或明显答非所问时不需要调用工具。"
+    "evidence 中引用的技术事实应来自工具观察或候选人原话。"
+)
+
+
+_SCORE = {"type": "integer", "minimum": 1, "maximum": 5}
+_TEXTS = {"type": "array", "items": {"type": "string"}}
+
+# 完整声明输出 schema：Ollama 的 format 是约束解码，schema 中未声明的字段**根本不会生成**。
+# 旧 schema 只声明了 3 个字段，导致 next_question / next_action 永远缺失、被模板兜底话术替代（真实模型测试发现）。
+EVALUATION_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,  # 完整声明 → 允许 Ollama 严格约束解码
+    "properties": {
+        "answer_signals": {
+            "type": "object",
+            "properties": {
+                "completeness": _SCORE, "correctness": _SCORE, "depth": _SCORE, "specificity": _SCORE, "ownership": _SCORE,
+                "red_flags": _TEXTS, "mentioned_skills": _TEXTS, "missing_expected_points": _TEXTS,
+            },
+            "required": ["completeness", "correctness", "depth", "specificity", "ownership", "red_flags", "missing_expected_points"],
+        },
+        "evaluation_state": {
+            "type": "object",
+            "properties": {
+                "technical_depth": _SCORE, "practical_experience": _SCORE, "communication": _SCORE, "problem_solving": _SCORE,
+                "ownership": _SCORE, "role_fit": _SCORE, "confidence": _SCORE, "evidence": _TEXTS,
+            },
+            "required": ["technical_depth", "practical_experience", "communication", "problem_solving", "ownership", "role_fit", "evidence"],
+        },
+        "followup_strategy": {"type": "string", "enum": ["clarify", "drill_down", "challenge", "transfer"]},
+        "difficulty": _SCORE,
+        "next_action": {"type": "string", "enum": ["ask_main_question", "ask_probe", "summarize"]},
+        "continue_reason": {"type": "string"},
+        "next_question": {
+            "type": "object",
+            "properties": {
+                "type": {"type": "string", "enum": ["main", "probe"]},
+                "category": {"type": "string", "enum": ["experience", "technical", "system_design", "behavioral", "coding"]},
+                "skill_tag": {"type": "string"},
+                "prompt": {"type": "string"},
+                "ideal_signals": _TEXTS,
+                "followup_axes": _TEXTS,
+                "difficulty": _SCORE,
+            },
+            "required": ["type", "prompt", "skill_tag"],
+        },
+    },
+    # 校验只要求核心字段（下游对其余字段有兜底）；但所有字段都必须“声明”，约束解码才会生成它们。
+    "required": ["answer_signals", "evaluation_state", "followup_strategy"],
+}
+
+
+class InterviewAnswerEvaluationTask:
+    """面试官评估器。
+
+    传入 ``tool_executor`` 时以 **Agent** 模式运行：可先调用知识库/简历工具核对事实，再输出结构化评估
+    （工具轮自由推理，最终轮受 JSON Schema 约束）；不传时退化为单次受约束模型调用。
+    确定性评分只在模型不可用时兜底。
+    """
+
+    def __init__(self, *, provider: LLMProvider, enabled: bool = True, tool_executor=None) -> None:
         self.provider = provider
         self.enabled = enabled
+        self.tool_executor = tool_executor
 
     async def evaluate(
         self,
@@ -52,27 +119,26 @@ class InterviewAnswerEvaluationTask:
                 },
             )
             run_key = request_id or "interview-evaluator"
+            agentic = self.tool_executor is not None
             result = await AgentRuntime(provider=self.provider).execute(
                 RuntimeRequest(
                     run_key=run_key,
                     request_id=run_key,
                     workflow="interview_answer_evaluation",
-                    component="interview_answer_evaluation_task",
+                    component="interviewer_agent" if agentic else "interview_answer_evaluation_task",
                     assistant_type="interview_assistant",
-                    mode="model_task",
+                    mode="agent" if agentic else "model_task",
                     messages=(
-                        AgentMessage(role="system", content=rendered.system),
+                        AgentMessage(role="system", content=rendered.system + (INTERVIEWER_AGENT_GUIDANCE if agentic else "")),
                         AgentMessage(role="user", content=rendered.user),
                     ),
-                    response_schema={
-                        "type": "object",
-                        "properties": {"answer_signals": {"type": "object"}, "evaluation_state": {"type": "object"}, "followup_strategy": {"type": "string"}},
-                        "required": ["answer_signals", "evaluation_state", "followup_strategy"],
-                    },
-                    policy=RuntimePolicy(max_model_rounds=1),
+                    tools=tuple(tool_specs_for_names(list(INTERVIEWER_TOOLS))) if agentic else (),
+                    response_schema=EVALUATION_SCHEMA,
+                    policy=RuntimePolicy(max_model_rounds=3, max_tool_calls=3, tool_timeout_seconds=20) if agentic else RuntimePolicy(max_model_rounds=1),
                     recorder=trace,
                     model_options={"temperature": 0.0, "max_tokens": 1000},
-                )
+                ),
+                tool_executor=self.tool_executor,
             )
             if result.status != "completed":
                 raise RuntimeError(result.finish_reason)

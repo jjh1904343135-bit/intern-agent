@@ -123,10 +123,11 @@ async def process_answer_with_llm(
     provider: LLMProvider,
     request_id: str | None = None,
     trace=None,
+    tool_executor=None,
 ) -> dict[str, Any]:
     state = dict(agent_state or {})
     planned_question = _current_question_for_answer(state=state, question_id=question_id, round_index=round_index)
-    decision = await InterviewAnswerEvaluationTask(provider=provider).evaluate(
+    decision = await InterviewAnswerEvaluationTask(provider=provider, tool_executor=tool_executor).evaluate(
         answer=answer,
         planned_question=planned_question,
         job_profile=state.get("job_profile") or {},

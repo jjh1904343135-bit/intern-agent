@@ -37,6 +37,8 @@ from app.agent_runtime.contracts import (
 
 ToolExecutor = Callable[[ToolCall], Awaitable[dict[str, Any]]]
 
+FINAL_STRUCTURED_INSTRUCTION = "基于以上对话与工具观察，按要求的 JSON schema 输出最终结果。只输出 JSON。"
+
 
 @dataclass
 class RuntimeCheckpoint:
@@ -279,6 +281,8 @@ class _Loop:
         # 低风险写工具直接执行，高风险写工具（requires_approval）挂起等待审批。
         self.visible_tools = [tool for tool in request.tools if tool.access == "read" or allow_approval]
         self.max_rounds = max(1, request.policy.max_model_rounds if request.mode == "agent" else 1)
+        # agent 模式 + 工具 + 结构化输出：schema 只约束最终轮，否则模型第一轮就被迫输出 JSON、无法调用工具。
+        self.structured_after_tools = bool(request.mode == "agent" and request.response_schema and self.visible_tools)
 
     # -------------------------------------------------------------- driver
 
@@ -316,6 +320,20 @@ class _Loop:
                 return
 
             if not turn.tool_calls:
+                if self.structured_after_tools:
+                    # ReAct + 结构化抽取：工具轮自由推理，结束后再用一轮带 schema 约束、无工具的调用产出最终 JSON。
+                    conversation.append(AgentMessage(role="assistant", content=turn.content))
+                    conversation.append(AgentMessage(role="user", content=FINAL_STRUCTURED_INSTRUCTION))
+                    final: ModelTurn | None = None
+                    async for item in self._model_round(conversation, round_index + 1, structured=True):
+                        if isinstance(item, AgentEvent):
+                            yield item
+                        else:
+                            final = item
+                    if final is None:
+                        yield self._done_event()
+                        return
+                    turn = final
                 self._finish_with_content(turn)
                 yield self._done_event()
                 return
@@ -374,15 +392,17 @@ class _Loop:
 
     # -------------------------------------------------------------- model round
 
-    async def _model_round(self, conversation: list[AgentMessage], round_index: int) -> AsyncIterator[AgentEvent | ModelTurn]:
+    async def _model_round(self, conversation: list[AgentMessage], round_index: int, *, structured: bool | None = None) -> AsyncIterator[AgentEvent | ModelTurn]:
         started = time.perf_counter()
         content_parts: list[str] = []
         calls: list[ToolCall] = []
         finish_reason = "stop"
         usage: dict[str, int] = {}
-        stream_tokens = self.request.response_schema is None  # 结构化输出不逐 token 外发
+        if structured is None:
+            structured = bool(self.request.response_schema) and not self.structured_after_tools
+        stream_tokens = not structured and self.request.response_schema is None  # 结构化输出不逐 token 外发
         try:
-            async for chunk in self._provider_stream(conversation):
+            async for chunk in self._provider_stream(conversation, structured=structured):
                 if chunk.kind == "token":
                     content_parts.append(chunk.text)
                     if stream_tokens:
@@ -419,16 +439,18 @@ class _Loop:
             model=self.state.model,
         )
 
-    async def _provider_stream(self, conversation: list[AgentMessage]) -> AsyncIterator[StreamChunk]:
+    async def _provider_stream(self, conversation: list[AgentMessage], *, structured: bool) -> AsyncIterator[StreamChunk]:
         kwargs = dict(self.request.model_options)
-        tools = self.visible_tools or None
+        # 结构化轮：带 schema、不给工具；工具轮：给工具、不带 schema。
+        tools = None if (structured and self.structured_after_tools) else (self.visible_tools or None)
+        schema = self.request.response_schema if structured else None
         stream = getattr(self.provider, "stream", None)
         if callable(stream):
-            async for chunk in stream(conversation, tools=tools, response_schema=self.request.response_schema, run_id=self.request.run_key, **kwargs):
+            async for chunk in stream(conversation, tools=tools, response_schema=schema, run_id=self.request.run_key, **kwargs):
                 yield chunk
             return
         # 兼容只实现 complete() 的 provider（测试桩、旧适配器）。
-        turn = await self.provider.complete(conversation, tools=tools, response_schema=self.request.response_schema, run_id=self.request.run_key, **kwargs)
+        turn = await self.provider.complete(conversation, tools=tools, response_schema=schema, run_id=self.request.run_key, **kwargs)
         if turn.content:
             yield StreamChunk(kind="token", text=turn.content)
         if turn.tool_calls:

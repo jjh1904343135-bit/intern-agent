@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 from app.core.errors import AppError
 
 from collections.abc import AsyncIterator
@@ -149,6 +151,7 @@ class InterviewWorkflow:
             provider=provider,
             request_id=request_id,
             trace=trace,
+            tool_executor=self._interviewer_tool_executor(user_id=user_id, provider=provider, request_id=request_id, trace=trace),
         )
         evaluation = await self._build_feedback(
             mode=session.mode,
@@ -258,6 +261,7 @@ class InterviewWorkflow:
             provider=provider,
             request_id=request_id,
             trace=trace,
+            tool_executor=self._interviewer_tool_executor(user_id=user_id, provider=provider, request_id=request_id, trace=trace),
         )
 
         yield stream_event(
@@ -928,6 +932,27 @@ class InterviewWorkflow:
         candidate_profile["resume_optimization_id"] = str(latest.id)
         updated["candidate_profile"] = candidate_profile
         return updated
+
+    def _interviewer_tool_executor(self, *, user_id: str, provider, request_id: str, trace):
+        """面试官 Agent 的工具执行器：只读工具，复用聊天 Agent 的同一份实现。"""
+        from app.features.chat.tools import ChatToolSet
+
+        toolset = ChatToolSet(db=self.interview_repository.db)
+
+        async def execute(call):
+            result = await toolset.run_async(
+                user_id=user_id,
+                intent="interview",
+                message=json.dumps(call.arguments, ensure_ascii=False),
+                tools=[call.name],
+                tool_args={call.name: call.arguments},
+                provider=provider,
+                request_id=request_id,
+                trace=trace,
+            )
+            return result.get(call.name) or {"available": False}
+
+        return execute
 
     def _ensure_session_accepts_answer(self, session) -> None:
         report = session.report if isinstance(session.report, dict) else {}

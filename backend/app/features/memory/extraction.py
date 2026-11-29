@@ -24,6 +24,7 @@ logger = logging.getLogger(__name__)
 
 EXTRACTION_SCHEMA: dict[str, Any] = {
     "type": "object",
+    "additionalProperties": False,  # 完整声明 → 允许 Ollama 严格约束解码
     "properties": {
         "facts": {
             "type": "array",
