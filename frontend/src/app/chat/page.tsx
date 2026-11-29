@@ -1,8 +1,9 @@
-﻿"use client";
+"use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { ChatComposer } from "@/components/chat-composer";
+import { type PendingApproval, type ToolActivity } from "@/components/agent-activity";
 import { type AgentTraceEvent } from "@/components/agent-trace";
 import { ChatMessageList, type ChatKnowledgeReference, type ChatMessage, type ChatRecommendation, type ChatSuggestedAction } from "@/components/chat-message-list";
 import { PageShell } from "@/components/page-shell";
@@ -29,6 +30,16 @@ type StreamPayload = {
   content_delta?: string;
   full_content?: string;
   message?: string;
+  // Agent 事件
+  call_id?: string;
+  tool_name?: string;
+  arguments?: Record<string, unknown>;
+  status?: string;
+  error_code?: string | null;
+  duration_ms?: number | null;
+  summary?: Record<string, unknown>;
+  run_key?: string;
+  calls?: PendingApproval["calls"];
   metadata?: {
     model?: string;
     provider?: string;
@@ -63,6 +74,10 @@ type StreamPayload = {
       source?: string | null;
       items?: ChatKnowledgeReference[];
     };
+    tools?: string[];
+    pending_approval?: { run_key: string; calls: PendingApproval["calls"] };
+    guardrail?: { violations: string[]; corrected: boolean };
+    first_token_latency_ms?: number | null;
   };
 };
 
@@ -122,7 +137,7 @@ function makeMessageId(prefix: string) {
 
 function metaLabel(metadata?: StreamPayload["metadata"]) {
   if (!metadata) {
-    return "gemma4:26b";
+    return "agent";
   }
   if (metadata.interrupted) {
     return "已停止";
@@ -130,10 +145,17 @@ function metaLabel(metadata?: StreamPayload["metadata"]) {
   if (metadata.status === "fallback" && metadata.fallback_notice) {
     return `fallback：${metadata.fallback_notice}`;
   }
+  const parts = [metadata.model ?? metadata.source ?? metadata.provider ?? "agent"];
   if (metadata.knowledge_references?.count) {
-    return `八股知识库 · ${metadata.knowledge_references.count} 条参考`;
+    parts.push(`${metadata.knowledge_references.count} 条知识参考`);
   }
-  return metadata.model ?? metadata.source ?? metadata.provider ?? "gemma4:26b";
+  if (typeof metadata.first_token_latency_ms === "number") {
+    parts.push(`首字 ${(metadata.first_token_latency_ms / 1000).toFixed(1)}s`);
+  }
+  if (metadata.guardrail?.corrected) {
+    parts.push("已自动纠正");
+  }
+  return parts.join(" · ");
 }
 
 function agentTraceFromMetadata(metadata?: StreamPayload["metadata"]): AgentTraceEvent[] | undefined {
@@ -163,6 +185,10 @@ function toChatMessages(messages: StoredChatMessage[]): ChatMessage[] {
     suggestedActions: message.metadata?.suggested_actions,
     knowledgeReferences: message.metadata?.knowledge_references?.items,
     agentTrace: message.role === "assistant" ? agentTraceFromMetadata(message.metadata) : undefined,
+    pendingApproval:
+      message.role === "assistant" && message.metadata?.status === "awaiting_approval" && message.metadata.pending_approval
+        ? { runKey: message.metadata.pending_approval.run_key, calls: message.metadata.pending_approval.calls }
+        : undefined,
   }));
 }
 
@@ -296,6 +322,127 @@ export default function ChatPage() {
     });
   }
 
+  // 处理 /chat/stream 与 /chat/runs/{run_key}/resume 共用的 SSE 事件。
+  function handleStreamEvent(payload: unknown) {
+    const event = payload as StreamPayload;
+    const messageId = event.message_id || makeMessageId("assistant");
+    if (event.conversation_id) {
+      setSessionId(event.conversation_id);
+    }
+
+    if (event.type === "start") {
+      upsertAssistantMessage(messageId, (message) => ({ ...message, meta: metaLabel(event.metadata), streaming: true, interrupted: false }));
+      return;
+    }
+
+    if (event.type === "delta") {
+      upsertAssistantMessage(messageId, (message) => ({ ...message, content: `${message.content}${event.content_delta ?? ""}`, streaming: true }));
+      return;
+    }
+
+    if (event.type === "retract") {
+      // 输出护栏判定刚才的内容不可信（声称完成了没执行的操作），清空后由纠正轮重新输出。
+      upsertAssistantMessage(messageId, (message) => ({ ...message, content: "", meta: "正在纠正回答…" }));
+      return;
+    }
+
+    if (event.type === "tool_call" && event.call_id && event.tool_name) {
+      const activity: ToolActivity = {
+        callId: event.call_id,
+        toolName: event.tool_name,
+        arguments: event.arguments,
+        status: event.status === "rejected" ? "rejected" : "running",
+      };
+      upsertAssistantMessage(messageId, (message) => ({
+        ...message,
+        toolActivities: [...(message.toolActivities ?? []).filter((item) => item.callId !== activity.callId), activity],
+      }));
+      return;
+    }
+
+    if (event.type === "tool_result" && event.call_id) {
+      upsertAssistantMessage(messageId, (message) => ({
+        ...message,
+        toolActivities: (message.toolActivities ?? []).map((item) =>
+          item.callId === event.call_id
+            ? {
+                ...item,
+                status: event.status === "completed" ? "completed" : event.status === "rejected" ? "rejected" : "failed",
+                errorCode: event.error_code,
+                durationMs: event.duration_ms,
+                summary: event.summary,
+              }
+            : item,
+        ),
+      }));
+      if (event.tool_name === "manage_scheduled_task" && event.status === "completed") {
+        void loadScheduledTasks();
+      }
+      return;
+    }
+
+    if (event.type === "approval_required" && event.run_key && event.calls) {
+      const approval: PendingApproval = { runKey: event.run_key, calls: event.calls };
+      upsertAssistantMessage(messageId, (message) => ({ ...message, pendingApproval: approval }));
+      return;
+    }
+
+    if (event.type === "end") {
+      upsertAssistantMessage(messageId, (message) => ({
+        ...message,
+        content: event.full_content ?? message.content,
+        meta: metaLabel(event.metadata),
+        streaming: false,
+        interrupted: Boolean(event.metadata?.interrupted),
+        recommendations: event.metadata?.recommendations ?? message.recommendations,
+        suggestedActions: event.metadata?.suggested_actions ?? message.suggestedActions,
+        knowledgeReferences: event.metadata?.knowledge_references?.items ?? message.knowledgeReferences,
+        agentTrace: agentTraceFromMetadata(event.metadata) ?? message.agentTrace,
+      }));
+      void loadSessions();
+      return;
+    }
+
+    if (event.type === "error") {
+      setError(event.message ?? "生成失败");
+      setMessages((current) => current.map((message) => (message.streaming ? { ...message, streaming: false, meta: "生成失败" } : message)));
+    }
+  }
+
+  async function decideApproval(messageId: string, approved: boolean) {
+    const target = messages.find((message) => message.id === messageId);
+    const approval = target?.pendingApproval;
+    if (!approval || approval.resolved || isStreaming) {
+      return;
+    }
+    setMessages((current) =>
+      current.map((message) =>
+        message.id === messageId && message.pendingApproval
+          ? { ...message, pendingApproval: { ...message.pendingApproval, resolved: approved ? "approved" : "rejected" }, streaming: true }
+          : message,
+      ),
+    );
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setIsStreaming(true);
+    setError("");
+    try {
+      await postSseStream(
+        `/api/v1/chat/runs/${approval.runKey}/resume`,
+        { decisions: approval.calls.map((call) => ({ call_id: call.call_id, approved })) },
+        handleStreamEvent,
+        { signal: controller.signal },
+      );
+    } catch (requestError) {
+      if (!controller.signal.aborted) {
+        setError(requestError instanceof Error ? requestError.message : "审批提交失败");
+      }
+    } finally {
+      setIsStreaming(false);
+      abortRef.current = null;
+    }
+  }
+
   async function sendMessage(text = input, action: ChatAction = "send") {
     const trimmed = text.trim();
     if ((action === "send" && !trimmed) || isStreaming) {
@@ -321,57 +468,7 @@ export default function ChatPage() {
       await postSseStream(
         "/api/v1/chat/stream",
         { message: action === "send" ? trimmed : "", session_id: sessionId ?? "", action },
-        (payload) => {
-          const event = payload as StreamPayload;
-          const messageId = event.message_id || makeMessageId("assistant");
-          if (event.conversation_id) {
-            setSessionId(event.conversation_id);
-          }
-
-          if (event.type === "start") {
-            upsertAssistantMessage(messageId, (message) => ({
-              ...message,
-              meta: metaLabel(event.metadata),
-              streaming: true,
-              interrupted: false,
-            }));
-            return;
-          }
-
-          if (event.type === "delta") {
-            upsertAssistantMessage(messageId, (message) => ({
-              ...message,
-              content: `${message.content}${event.content_delta ?? ""}`,
-              streaming: true,
-            }));
-            return;
-          }
-
-          if (event.type === "end") {
-            upsertAssistantMessage(messageId, (message) => ({
-              ...message,
-              content: event.full_content ?? message.content,
-              meta: metaLabel(event.metadata),
-              streaming: false,
-              interrupted: Boolean(event.metadata?.interrupted),
-              recommendations: event.metadata?.recommendations ?? message.recommendations,
-              suggestedActions: event.metadata?.suggested_actions ?? message.suggestedActions,
-              knowledgeReferences: event.metadata?.knowledge_references?.items ?? message.knowledgeReferences,
-              agentTrace: agentTraceFromMetadata(event.metadata) ?? message.agentTrace,
-            }));
-            if (event.metadata?.scheduled_task_action) {
-              // 创建、暂停、恢复、取消任务后刷新侧栏，保证任务收件箱和任务列表同步。
-              void loadScheduledTasks();
-            }
-            void loadSessions();
-            return;
-          }
-
-          if (event.type === "error") {
-            setError(event.message ?? "生成失败");
-            setMessages((current) => current.map((message) => (message.streaming ? { ...message, streaming: false, meta: "生成失败" } : message)));
-          }
-        },
+        handleStreamEvent,
         { signal: controller.signal },
       );
     } catch (requestError) {
@@ -471,6 +568,8 @@ export default function ChatPage() {
             onCopy={(content) => void copyMessage(content)}
             onExampleClick={setInput}
             onRegenerate={() => void sendMessage("", "regenerate")}
+            onApprovalDecision={(messageId, approved) => void decideApproval(messageId, approved)}
+            approvalDisabled={isStreaming}
             title="今天想解决什么求职问题？"
           />
 

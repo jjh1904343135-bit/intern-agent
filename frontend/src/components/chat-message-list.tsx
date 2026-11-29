@@ -1,7 +1,8 @@
-﻿"use client";
+"use client";
 
 import { useEffect, useRef } from "react";
 
+import { ApprovalCard, ToolActivityList, type PendingApproval, type ToolActivity } from "@/components/agent-activity";
 import { AgentTrace, type AgentTraceEvent } from "@/components/agent-trace";
 import { isNearBottom } from "@/lib/scroll";
 
@@ -47,6 +48,8 @@ export type ChatMessage = {
   suggestedActions?: ChatSuggestedAction[];
   knowledgeReferences?: ChatKnowledgeReference[];
   agentTrace?: AgentTraceEvent[];
+  toolActivities?: ToolActivity[];
+  pendingApproval?: PendingApproval;
 };
 
 type ChatMessageListProps = {
@@ -59,6 +62,8 @@ type ChatMessageListProps = {
   onContinue?: (messageId: string) => void;
   enableRegenerate?: boolean;
   enableContinue?: boolean;
+  onApprovalDecision?: (messageId: string, approved: boolean) => void;
+  approvalDisabled?: boolean;
 };
 
 function roleLabel(role: ChatMessage["role"]) {
@@ -169,6 +174,8 @@ export function ChatMessageList({
   onContinue,
   enableRegenerate = true,
   enableContinue = false,
+  onApprovalDecision,
+  approvalDisabled = false,
 }: ChatMessageListProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -221,10 +228,18 @@ export function ChatMessageList({
             className={isUser ? "ml-auto max-w-[78%] rounded-3xl bg-slate-900 px-5 py-3 text-white" : "group mr-auto max-w-[88%] px-1 py-2 text-slate-900"}
             key={message.id}
           >
+            <ToolActivityList activities={message.toolActivities} />
             <div className="whitespace-pre-wrap text-[15px] leading-7">
               {message.content}
               {message.streaming ? <span className="ml-1 inline-block h-4 w-1 animate-pulse rounded bg-slate-400 align-middle" /> : null}
             </div>
+            {message.pendingApproval && onApprovalDecision ? (
+              <ApprovalCard
+                approval={message.pendingApproval}
+                disabled={approvalDisabled}
+                onDecide={(approved) => onApprovalDecision(message.id, approved)}
+              />
+            ) : null}
             <RecommendationList recommendations={message.recommendations} />
             <KnowledgeReferences references={message.knowledgeReferences} />
             <SuggestedActions actions={message.suggestedActions} />
