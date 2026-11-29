@@ -1,7 +1,7 @@
 """Knowledge-base tables for AI assistant RAG."""
 
 from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, func
-from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database_model import Base
@@ -42,4 +42,6 @@ class KnowledgeChunk(Base):
     token_count: Mapped[int] = mapped_column(Integer, nullable=False)
     qdrant_point_id: Mapped[str] = mapped_column(String(100), nullable=False, unique=True)
     chunk_metadata: Mapped[dict | None] = mapped_column("metadata", JSONB, nullable=True)
+    # jieba 分词后的全文索引（question 权重 A，正文 B），GIN 索引，数据库侧 ts_rank_cd 排序
+    search_vector: Mapped[str | None] = mapped_column(TSVECTOR, nullable=True)
     created_at: Mapped[str] = mapped_column(DateTime(timezone=False), nullable=False, server_default=func.now())

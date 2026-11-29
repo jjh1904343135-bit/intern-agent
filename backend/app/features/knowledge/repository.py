@@ -6,10 +6,11 @@ import math
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Select, delete, or_, select
+from sqlalchemy import Select, delete, func, literal_column, or_, select, text
 from sqlalchemy.orm import Session
 
 from app.features.knowledge.model import KnowledgeChunk, KnowledgeDocument
+from app.features.knowledge.tokenizer import to_document_text, to_tsquery
 
 
 class KnowledgeRepository:
@@ -74,6 +75,7 @@ class KnowledgeRepository:
                     token_count=chunk["token_count"],
                     qdrant_point_id=chunk["qdrant_point_id"],
                     chunk_metadata=chunk.get("metadata"),
+                    search_vector=_search_vector(chunk.get("question"), f"{chunk['text']} {document.source_file}"),
                 )
             )
         document.chunk_count = len(chunks)
@@ -91,31 +93,45 @@ class KnowledgeRepository:
         self.db.commit()
 
     def search_chunks_lexical(self, *, query: str, limit: int = 20) -> list[KnowledgeChunk]:
-        """BM25-style lexical retrieval used by Hybrid RAG.
+        """全文检索召回：Postgres tsvector + GIN 索引，对**全量** chunk 做 ts_rank_cd 排序。
 
-        PostgreSQL full-text can be added later; this keeps retrieval portable while still using
-        BM25 term-frequency and inverse-document-frequency signals instead of plain coverage.
+        旧实现先 LIKE 取最近创建的 limit*5 行再在内存算 BM25，不在最近 100 行里的相关文档永远召回不到。
+        ts_rank_cd 考虑词频与词项邻近度（cover density），question 字段权重 A 高于正文 B。
+        尚未回填 search_vector 的旧数据走 LIKE 兜底。
         """
+        tsquery = to_tsquery(query)
+        if not tsquery:
+            return []
+        query_expr = func.to_tsquery("simple", tsquery)
+        rank = func.ts_rank_cd(KnowledgeChunk.search_vector, query_expr, 32).label("rank")  # 32: rank/(rank+1) 归一化
+        stmt = (
+            select(KnowledgeChunk, rank)
+            .where(KnowledgeChunk.search_vector.op("@@")(query_expr))
+            .order_by(rank.desc())
+            .limit(limit)
+        )
+        rows = self.db.execute(stmt).all()
+        if not rows:
+            return self._search_chunks_like(query=query, limit=limit)
+        best = float(rows[0][1] or 0.0) or 1.0
+        chunks = []
+        for chunk, score in rows:
+            setattr(chunk, "_lexical_score", float(score or 0.0) / best)
+            setattr(chunk, "_bm25_raw_score", float(score or 0.0))
+            setattr(chunk, "_retrieval_algorithm", "pg_fulltext_ts_rank_cd")
+            chunks.append(chunk)
+        return chunks
 
+    def _search_chunks_like(self, *, query: str, limit: int) -> list[KnowledgeChunk]:
+        """兜底：search_vector 未回填的数据。"""
         tokens = _lexical_tokens(query)
         if not tokens:
             return []
         conditions = []
         for token in tokens[:8]:
             pattern = f"%{token}%"
-            conditions.extend(
-                [
-                    KnowledgeChunk.text.ilike(pattern),
-                    KnowledgeChunk.question.ilike(pattern),
-                    KnowledgeChunk.source_file.ilike(pattern),
-                ]
-            )
-        stmt = (
-            select(KnowledgeChunk)
-            .where(or_(*conditions))
-            .order_by(KnowledgeChunk.created_at.desc())
-            .limit(max(limit * 5, limit))
-        )
+            conditions.extend([KnowledgeChunk.text.ilike(pattern), KnowledgeChunk.question.ilike(pattern)])
+        stmt = select(KnowledgeChunk).where(KnowledgeChunk.search_vector.is_(None), or_(*conditions)).limit(max(limit * 5, limit))
         rows = list(self.db.execute(stmt).scalars().all())
         documents = [_chunk_searchable_text(chunk) for chunk in rows]
         raw_scores = bm25_scores(query_tokens=tokens, documents=documents)
@@ -123,8 +139,14 @@ class KnowledgeRepository:
         for chunk, raw_score in zip(rows, raw_scores, strict=True):
             setattr(chunk, "_lexical_score", raw_score / max_score)
             setattr(chunk, "_bm25_raw_score", raw_score)
-            setattr(chunk, "_retrieval_algorithm", "bm25")
+            setattr(chunk, "_retrieval_algorithm", "bm25_like_fallback")
         return sorted(rows, key=lambda chunk: getattr(chunk, "_bm25_raw_score", 0.0), reverse=True)[:limit]
+
+
+def _search_vector(question: str | None, body: str):
+    return func.setweight(func.to_tsvector("simple", to_document_text(question or "")), literal_column("'A'")).op("||")(
+        func.setweight(func.to_tsvector("simple", to_document_text(body)), literal_column("'B'"))
+    )
 
 
 def _lexical_tokens(query: str) -> list[str]:

@@ -90,6 +90,11 @@ class Settings(BaseSettings):
     dream_max_iterations: int = 15
     dream_model_override: str | None = None
     memory_rag_limit: int = 5
+    # 交叉编码器重排：置空则只用启发式加权重排
+    rerank_model: str = "BAAI/bge-reranker-base"
+    rerank_cache_dir: str | None = None
+    rerank_local_only: bool = True  # 只用本地已下载模型，避免请求路径里触发 1GB 下载
+    rerank_weight: float = 0.7  # 最终分 = w*交叉编码器 + (1-w)*启发式
     memory_auto_confirm_threshold: float = 0.8
     memory_mmr_lambda: float = 0.75
     memory_context_char_limit: int = 2400

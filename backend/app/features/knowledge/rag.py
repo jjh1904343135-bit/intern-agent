@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.agent_runtime.providers.base import LLMProvider
 from app.core.settings import settings
+from app.features.knowledge.reranker import cross_encoder_scores
 from app.prompts import PromptRegistry
 from app.features.knowledge.repository import KnowledgeRepository
 from app.features.knowledge.citations import normalize_knowledge_citations, sanitize_reference_text
@@ -324,6 +325,19 @@ def merge_and_rerank_hits(
         )
         hit.score = round(max(hit.score, rerank_score), 4)
         reranked.append(hit)
+
+    # 第二阶段：交叉编码器精排。只对启发式排序的前若干候选打分（交叉编码器逐对推理，成本随候选数线性增长）。
+    reranked.sort(key=lambda item: float(item.metadata.get("rerank_score") or 0.0), reverse=True)
+    candidates = reranked[: max(limit * 4, 20)]
+    ce_scores = cross_encoder_scores(query, [_hit_searchable_text(hit) for hit in candidates])
+    if ce_scores is not None:
+        weight = settings.rerank_weight
+        for hit, ce in zip(candidates, ce_scores, strict=True):
+            heuristic = float(hit.metadata.get("rerank_score") or 0.0)
+            final = weight * ce + (1 - weight) * heuristic
+            hit.metadata.update({"heuristic_score": round(heuristic, 4), "cross_encoder_score": round(ce, 4), "rerank_score": round(final, 4), "reranker": settings.rerank_model})
+            hit.score = round(final, 4)
+        reranked = candidates
     return sorted(reranked, key=lambda item: float(item.metadata.get("rerank_score") or item.score or 0.0), reverse=True)[:limit]
 
 
