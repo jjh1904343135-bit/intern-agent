@@ -32,7 +32,8 @@ _CLAIMS: tuple[tuple[str, re.Pattern[str], frozenset[str]], ...] = (
     ),
     (
         "remembered",
-        re.compile(r"(已|我)(记住|记下|保存)了?(你|您)?的"),
+        # “已记住：…”“我记下了”“帮你记住了你的…”等多种说法（真实模型回答“已记住：你是 2027 届…”未被旧规则识别）
+        re.compile(r"(已|已经|我|帮你)(记住|记下|记录)(了|好了|下来)?|已(保存|写入).{0,6}(记忆|偏好|信息)"),
         frozenset({"remember_fact"}),
     ),
 )

@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.agent_runtime.contracts import RuntimeStep
 from app.agent_runtime.models import AgentRun, AgentStepRecord
+from app.agent_runtime.otel import OtelRunSpan
 
 
 class AgentRunRepository:
@@ -100,10 +101,14 @@ class SqlRuntimeTrace:
         self.steps: list[RuntimeStep] = []
         self.last_provider: str | None = None
         self.last_model: str | None = None
+        self.otel: OtelRunSpan | None = None
 
     def start(self) -> "SqlRuntimeTrace":
         if self.disabled or self.run is not None:
             return self
+        self.otel = OtelRunSpan(
+            workflow=self.workflow, run_key=self.run_key, request_id=self.request_id, user_id=self.user_id, metadata=self.safe_metadata
+        )
         try:
             self.run = self.repository.create(
                 run_key=self.run_key,
@@ -128,6 +133,8 @@ class SqlRuntimeTrace:
 
     def record_step(self, step: RuntimeStep) -> None:
         self.steps.append(step)
+        if self.otel is not None:
+            self.otel.record_step(step, model=self.last_model, provider=self.last_provider)
         if self.run is None or self.disabled:
             return
         try:
@@ -166,6 +173,9 @@ class SqlRuntimeTrace:
         model: str | None = None,
         error_code: str | None = None,
     ) -> None:
+        if self.otel is not None:
+            self.otel.finish(status=status, provider=provider or self.last_provider, model=model or self.last_model, error_code=error_code)
+            self.otel = None
         if self.run is None or self.disabled:
             return
         try:

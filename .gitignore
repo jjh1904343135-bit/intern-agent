@@ -1,4 +1,4 @@
-﻿# Secrets and environment
+# Secrets and environment
 .env
 .env.*
 !.env.example
@@ -63,3 +63,4 @@ qdrant-data/
 # TypeScript incremental build cache
 *.tsbuildinfo
 docker-compose.override.yml
+backend/evals/agent/reports/

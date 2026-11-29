@@ -210,3 +210,24 @@ async def test_provider_failure_emits_error_and_failed_done():
     events = await collect(AgentRuntime(provider=Broken()).run(request(SEARCH)))
     assert [e.type for e in events] == ["round", "error", "done"]
     assert events[-1].data["finish_reason"] == "provider_error"
+
+
+@pytest.mark.asyncio
+async def test_truncated_model_view_keeps_full_structured_result_for_program():
+    # 回归：真实知识库结果超过截断上限后，下游从截断 JSON 反解析得到 str 导致崩溃
+    from app.agent_runtime import RuntimePolicy
+
+    provider = StreamingProvider([calls(ToolCall("c1", "job_search", {"keyword": "x"})), tokens("ok")])
+    big = {"jobs": [{"title": "t" * 200} for _ in range(50)]}
+
+    async def executor(call):
+        return big
+
+    req = RuntimeRequest(
+        run_key="r", request_id="r", workflow="chat", component="c", assistant_type="a", mode="agent",
+        messages=(AgentMessage(role="user", content="hi"),), tools=(SEARCH,), policy=RuntimePolicy(tool_result_char_limit=500),
+    )
+    result = await AgentRuntime(provider=provider).execute(req, tool_executor=executor)
+    observation = result.observations.items[0]
+    assert len(observation.model_content) == 500
+    assert result.observations.latest_payloads()["job_search"] == big

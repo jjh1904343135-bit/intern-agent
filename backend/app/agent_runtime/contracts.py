@@ -167,12 +167,18 @@ class ToolObservation:
     model_content: str
     safe_summary: dict[str, Any] = field(default_factory=dict)
     error_code: str | None = None
+    # 程序侧消费的完整结构化结果。model_content 是给模型看的、可能被截断的文本——
+    # 截断后的 JSON 无法解析，若下游从它反解析就会拿到字符串（真实知识库结果超长时实测崩溃）。
+    raw: dict[str, Any] | None = field(default=None, compare=False, repr=False)
 
     def model_payload(self) -> dict[str, Any]:
-        try:
-            value = json.loads(self.model_content)
-        except (TypeError, json.JSONDecodeError):
-            value = self.model_content
+        if self.raw is not None:
+            value: Any = self.raw
+        else:
+            try:
+                value = json.loads(self.model_content)
+            except (TypeError, json.JSONDecodeError):
+                value = self.model_content
         return {
             "call_id": self.call_id,
             "tool_name": self.tool_name,

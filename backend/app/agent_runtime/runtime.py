@@ -505,7 +505,7 @@ class _Loop:
         self._record("tool_result", status, tool_name=call.name, duration_ms=duration_ms, output_summary=summary, error_code=error_code)
         model_content = json.dumps(raw, ensure_ascii=False, default=str)[: self.request.policy.tool_result_char_limit]
         self.state.observations.append(
-            ToolObservation(call_id=call.id, tool_name=call.name, status=status, model_content=model_content, safe_summary=summary, error_code=error_code)
+            ToolObservation(call_id=call.id, tool_name=call.name, status=status, model_content=model_content, safe_summary=summary, error_code=error_code, raw=raw if isinstance(raw, dict) else None)
         )
         conversation.append(AgentMessage(role="tool", name=call.name, tool_call_id=call.id, content=model_content))
         yield AgentEvent(

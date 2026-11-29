@@ -67,3 +67,10 @@ def test_numbered_advice_is_not_mistaken_for_fabricated_jobs():
         "3. 我帮你设置每日提醒"
     )
     assert "fabricated_jobs" not in check_unsupported_claims(advice, (obs("job_search", {"jobs": []}),)).violations
+
+
+def test_remember_claim_variants_are_detected_without_tool():
+    # 回归：真实模型回答“已记住：你是 2027 届…”而没有调用 remember_fact
+    for text in ["已记住：你是 2027 届毕业生", "好的，我记下了你的偏好", "已保存你的求职偏好信息"]:
+        assert "remembered" in check_unsupported_claims(text, ()).violations
+    assert check_unsupported_claims("已记住：你是 2027 届", (obs("remember_fact", {"ok": True}),)).ok
