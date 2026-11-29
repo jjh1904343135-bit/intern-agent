@@ -14,7 +14,7 @@ from app.core.security import (
 )
 from app.core.settings import settings
 from app.features.auth.repository import UserRepository
-from app.commands.seed_default_user import DEFAULT_ADMIN_EMAIL, ensure_default_admin_user, normalize_login_identifier
+from app.commands.seed_default_user import normalize_login_identifier
 
 
 @dataclass
@@ -56,8 +56,6 @@ class AuthService:
 
     def login(self, *, email: str, password: str) -> dict:
         normalized_email = normalize_login_identifier(email)
-        if normalized_email == DEFAULT_ADMIN_EMAIL:
-            ensure_default_admin_user(self.user_repository.db)
 
         user = self.user_repository.get_by_email(normalized_email)
         if user is None or not verify_password(password, user.password_hash):

@@ -1,4 +1,9 @@
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+DEV_JWT_SECRET = "intern-agent-dev-secret"
+DEV_POSTGRES_PASSWORD = "intern123"
+DEV_ENVS = {"dev", "test", "local"}
 
 
 class Settings(BaseSettings):
@@ -9,11 +14,12 @@ class Settings(BaseSettings):
 
     postgres_db: str = "internagent"
     postgres_user: str = "intern"
-    postgres_password: str = "intern123"
+    postgres_password: str = DEV_POSTGRES_PASSWORD
     postgres_port: int = 5432
     database_url: str | None = None
 
-    jwt_secret_key: str = "intern-agent-dev-secret"
+    jwt_secret_key: str = DEV_JWT_SECRET
+    default_admin_password: str | None = None
     jwt_algorithm: str = "HS256"
     access_token_expire_seconds: int = 900
     refresh_token_expire_days: int = 7
@@ -109,6 +115,20 @@ class Settings(BaseSettings):
     proactive_enable_news_discovery: bool = True
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    @model_validator(mode="after")
+    def _reject_dev_secrets_outside_dev(self) -> "Settings":
+        """开发默认值只允许在 dev/test 使用，生产环境缺配置时启动即失败。"""
+        if self.app_env in DEV_ENVS:
+            return self
+        problems = []
+        if self.jwt_secret_key == DEV_JWT_SECRET or len(self.jwt_secret_key) < 32:
+            problems.append("JWT_SECRET_KEY must be set to a random value of at least 32 chars")
+        if self.postgres_password == DEV_POSTGRES_PASSWORD and not self.database_url:
+            problems.append("POSTGRES_PASSWORD must be set")
+        if problems:
+            raise ValueError(f"Insecure settings for APP_ENV={self.app_env}: " + "; ".join(problems))
+        return self
 
 
 settings = Settings()

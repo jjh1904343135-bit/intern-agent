@@ -1,11 +1,13 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 from datetime import datetime
 
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 
+from app.commands.seed_default_user import ensure_default_admin_user
 from app.core.database import session_local
+from app.core.security import hash_password
 from app.main import app
 
 client = TestClient(app)
@@ -90,6 +92,8 @@ def test_login_wrong_password_returns_401() -> None:
 
 def test_default_admin_account_can_login_with_short_alias() -> None:
     _reset_users()
+    with session_local() as session:
+        ensure_default_admin_user(session)
 
     login_resp = client.post(
         "/api/v1/auth/login",
@@ -105,6 +109,24 @@ def test_default_admin_account_can_login_with_short_alias() -> None:
     with session_local() as session:
         admin_email = session.execute(text("SELECT email FROM users WHERE name = 'admin'")).scalar_one()
     assert admin_email == "admin@example.com"
+
+
+def test_seed_does_not_reset_existing_admin_password() -> None:
+    _reset_users()
+    with session_local() as session:
+        ensure_default_admin_user(session)
+        session.execute(
+            text("UPDATE users SET password_hash = :h WHERE email = 'admin@example.com'"),
+            {"h": hash_password("Changed123!")},
+        )
+        session.commit()
+        # 再次启动种子逻辑不应覆盖管理员已修改的密码。
+        ensure_default_admin_user(session)
+
+    old_resp = client.post("/api/v1/auth/login", json={"email": "admin", "password": "password"})
+    assert old_resp.status_code == 401
+    new_resp = client.post("/api/v1/auth/login", json={"email": "admin", "password": "Changed123!"})
+    assert new_resp.status_code == 200
 
 
 def test_access_token_for_deleted_user_returns_401() -> None:
