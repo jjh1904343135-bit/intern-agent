@@ -22,17 +22,33 @@ class FakeBotClient:
         return {"ok": True}
 
 
-def test_worker_iteration_runs_scheduled_tasks_even_when_telegram_disabled(monkeypatch) -> None:
+def test_scheduled_tasks_run_even_when_telegram_disabled(monkeypatch) -> None:
     calls: list[str] = []
 
-    monkeypatch.setattr(telegram_tasks, "poll_telegram_updates_once", lambda: calls.append("poll") or 0)
-    monkeypatch.setattr(telegram_tasks, "maybe_start_proactive_notifications", lambda: calls.append("proactive") or False)
-    monkeypatch.setattr(telegram_tasks, "run_scheduled_tasks_once", lambda: calls.append("scheduled") or 1)
-    monkeypatch.setattr(telegram_tasks, "run_dream_tick_once", lambda: calls.append("dream") or 1)
+    class FakeSession:
+        def __enter__(self):
+            return object()
 
-    telegram_tasks.run_worker_iteration()
+        def __exit__(self, *exc):
+            return None
 
-    assert calls == ["poll", "proactive", "scheduled", "dream"]
+    class FakeService:
+        def __init__(self, repository):
+            pass
+
+        async def execute_due_tasks(self, bot_client=None):
+            calls.append(f"scheduled:{bot_client is None}")
+            return 1
+
+    monkeypatch.setattr(telegram_tasks.settings, "telegram_enabled", False)
+    monkeypatch.setattr(telegram_tasks, "session_local", lambda: FakeSession())
+    monkeypatch.setattr(telegram_tasks, "ScheduledTaskRepository", lambda db: None)
+    monkeypatch.setattr(telegram_tasks, "ScheduledTaskService", FakeService)
+
+    import asyncio
+
+    assert asyncio.run(telegram_tasks.run_scheduled_tasks()) == 1
+    assert calls == ["scheduled:True"]
 
 
 def test_telegram_tasks_commands_are_handled(monkeypatch) -> None:

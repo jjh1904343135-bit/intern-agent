@@ -7,7 +7,6 @@ from app.core.database import session_local
 from app.main import app
 from app.features.applications.model import Application
 from app.features.jobs.model import Job
-from app.features.applications.worker import advance_pending_applications_once
 
 client = TestClient(app)
 
@@ -184,9 +183,6 @@ def test_application_manual_status_flow_is_user_controlled() -> None:
     headers, job_id = _prepare_auth_headers()
     apply_resp = client.post(f"/api/v1/jobs/{job_id}/apply", headers=headers, json={})
     application_id = apply_resp.json()["data"]["application_id"]
-
-    advanced = advance_pending_applications_once()
-    assert advanced == 0
 
     opened_resp = client.post(f"/api/v1/applications/{application_id}/mark-opened", headers=headers)
     assert opened_resp.status_code == 200

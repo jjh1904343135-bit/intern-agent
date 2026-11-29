@@ -18,6 +18,14 @@ class Settings(BaseSettings):
     postgres_port: int = 5432
     database_url: str | None = None
 
+    redis_url: str = "redis://redis:6379/0"
+    rate_limit_enabled: bool = True
+    rate_limit_login_per_minute: int = 10
+    rate_limit_llm_per_minute: int = 20
+    log_level: str = "INFO"
+    log_json: bool = True
+    cors_origins: str = "http://localhost:3000"
+
     jwt_secret_key: str = DEV_JWT_SECRET
     default_admin_password: str | None = None
     jwt_algorithm: str = "HS256"

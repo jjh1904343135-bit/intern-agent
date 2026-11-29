@@ -1,4 +1,4 @@
-﻿services:
+services:
   api:
     build:
       context: ./backend
@@ -12,12 +12,12 @@
       - runtime_data:/app/runtime
       - ./file:/app/file:ro
       - ./skills:/app/skills:ro
-    command: ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"]
+    command: ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers ${API_WORKERS:-2}"]
     depends_on:
       postgres:
         condition: service_healthy
       redis:
-        condition: service_started
+        condition: service_healthy
       qdrant:
         condition: service_started
     healthcheck:
@@ -28,55 +28,30 @@
       start_period: 20s
 
   worker:
+    # arq worker：简历解析、定时任务、主动通知、Dream、岗位同步（cron + 事件任务）
     build:
       context: ./backend
       dockerfile: Dockerfile
     container_name: intern-agent-worker
     env_file:
       - .env
-    command: ["python", "-m", "app.features.resumes.worker"]
+    command: ["arq", "app.jobs.worker.WorkerSettings"]
     volumes:
       - runtime_data:/app/runtime
       - ./file:/app/file:ro
+      - ./skills:/app/skills:ro
     depends_on:
       api:
         condition: service_healthy
-      postgres:
-        condition: service_healthy
       redis:
-        condition: service_started
-
-  notification-worker:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
-    container_name: intern-agent-notification-worker
-    env_file:
-      - .env
-    command: ["python", "-m", "app.features.telegram.worker"]
-    volumes:
-      - runtime_data:/app/runtime
-    depends_on:
-      api:
         condition: service_healthy
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_started
 
   frontend:
-    image: node:20-alpine
+    build:
+      context: ./frontend
+      args:
+        NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-}
     container_name: intern-agent-frontend
-    working_dir: /app
-    env_file:
-      - .env
-    environment:
-      NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-}
-    volumes:
-      - ./frontend:/app
-      - frontend_node_modules:/app/node_modules
-      - frontend_runtime_next:/app/.next-runtime
-    command: ["sh", "-c", "if [ ! -x node_modules/.bin/next ]; then npm install; fi && rm -rf /app/.next-runtime/* && NEXT_DIST_DIR=.next-runtime npm run build && NEXT_DIST_DIR=.next-runtime npm run start"]
     ports:
       - "${FRONTEND_PORT:-3000}:3000"
     depends_on:
@@ -84,7 +59,7 @@
         condition: service_healthy
 
   nginx:
-    image: nginx:alpine
+    image: nginx:1.27-alpine
     container_name: intern-agent-nginx
     ports:
       - "${NGINX_PORT:-80}:80"
@@ -103,8 +78,9 @@
       POSTGRES_DB: ${POSTGRES_DB:-internagent}
       POSTGRES_USER: ${POSTGRES_USER:-intern}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-intern123}
-    ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+    # 默认只在 compose 网络内可见；本地调试用 docker-compose.override.yml 暴露端口。
+    expose:
+      - "5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./infra/sql:/docker-entrypoint-initdb.d
@@ -116,19 +92,29 @@
       start_period: 5s
 
   redis:
-    image: redis:7-alpine
+    image: redis:7.4-alpine
     container_name: intern-agent-redis
-    ports:
-      - "${REDIS_PORT:-6379}:6379"
+    command: ["redis-server", "--appendonly", "yes"]
+    expose:
+      - "6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
 
   qdrant:
-    image: qdrant/qdrant:latest
+    image: qdrant/qdrant:v1.17.1
     container_name: intern-agent-qdrant
-    ports:
-      - "${QDRANT_PORT:-6333}:6333"
+    expose:
+      - "6333"
+    volumes:
+      - qdrantdata:/qdrant/storage
 
 volumes:
   pgdata:
-  frontend_node_modules:
-  frontend_runtime_next:
+  redisdata:
+  qdrantdata:
   runtime_data:

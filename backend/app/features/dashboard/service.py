@@ -1,15 +1,13 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from app.core.errors import AppError
+
 
 from app.features.dashboard.repository import DashboardRepository
 
 
-@dataclass
-class DashboardServiceError(Exception):
-    status_code: int
-    code: int
-    message: str
+class DashboardServiceError(AppError):
+    """领域异常；由 app.core.errors 的全局处理器统一转成 HTTP 响应。"""
 
 
 class DashboardService:

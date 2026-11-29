@@ -335,7 +335,7 @@ def test_chat_stream_uses_knowledge_search_for_technical_questions(monkeypatch) 
         def __init__(self, db) -> None:
             self.db = db
 
-        def search(self, query: str, *, limit: int = 5, min_score: float = 0.2) -> dict:
+        def search(self, query: str, *, limit: int = 5, min_score: float = 0.2, query_plan=None) -> dict:
             assert "JVM" in query
             return {
                 "available": True,

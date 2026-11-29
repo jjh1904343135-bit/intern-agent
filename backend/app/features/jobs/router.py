@@ -1,14 +1,14 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import JSONResponse
+from app.core.errors import AppError
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.security import bearer_scheme, resolve_current_user_id
 from app.features.jobs.repository import JobRepository
 from app.features.resumes.repository import ResumeRepository
-from app.features.jobs.service import JobService, JobServiceError
+from app.features.jobs.service import JobService
 
 router = APIRouter(prefix="/api/v1/jobs", tags=["jobs"])
 
@@ -29,19 +29,16 @@ def search_jobs(
         try:
             user_id = resolve_current_user_id(credentials, db)
         except HTTPException as exc:
-            return JSONResponse(status_code=exc.status_code, content={"code": 3001, "message": exc.detail})
+            raise AppError(status_code=exc.status_code, code=3001, message=str(exc.detail)) from exc
 
-    try:
-        data = service.search_jobs(
-            user_id=user_id,
-            match_resume=match_resume,
-            keyword=keyword,
-            city=city,
-            limit=limit,
-        )
-        return {"code": 0, "data": data}
-    except JobServiceError as exc:
-        return JSONResponse(status_code=exc.status_code, content={"code": exc.code, "message": exc.message})
+    data = service.search_jobs(
+        user_id=user_id,
+        match_resume=match_resume,
+        keyword=keyword,
+        city=city,
+        limit=limit,
+    )
+    return {"code": 0, "data": data}
 
 
 @router.get("/discover")
@@ -61,21 +58,18 @@ def discover_jobs(
         try:
             user_id = resolve_current_user_id(credentials, db)
         except HTTPException as exc:
-            return JSONResponse(status_code=exc.status_code, content={"code": 3001, "message": exc.detail})
+            raise AppError(status_code=exc.status_code, code=3001, message=str(exc.detail)) from exc
 
     parsed_skills = tuple(item.strip() for item in (skills or "").split(",") if item.strip())
-    try:
-        data = service.discover_jobs(
-            user_id=user_id,
-            match_resume=match_resume,
-            keyword=keyword,
-            city=city,
-            experience=experience,
-            skills=parsed_skills,
-        )
-        return {"code": 0, "data": data}
-    except JobServiceError as exc:
-        return JSONResponse(status_code=exc.status_code, content={"code": exc.code, "message": exc.message})
+    data = service.discover_jobs(
+        user_id=user_id,
+        match_resume=match_resume,
+        keyword=keyword,
+        city=city,
+        experience=experience,
+        skills=parsed_skills,
+    )
+    return {"code": 0, "data": data}
 
 
 @router.get("/{job_id}")
@@ -84,8 +78,5 @@ def get_job_detail(
     db: Session = Depends(get_db),
 ):
     service = JobService(JobRepository(db), ResumeRepository(db))
-    try:
-        data = service.get_job_detail(job_id=job_id)
-        return {"code": 0, "data": data}
-    except JobServiceError as exc:
-        return JSONResponse(status_code=exc.status_code, content={"code": exc.code, "message": exc.message})
+    data = service.get_job_detail(job_id=job_id)
+    return {"code": 0, "data": data}

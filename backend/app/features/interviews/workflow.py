@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+from app.core.errors import AppError
+
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
 import time
 from typing import Any
 from uuid import uuid4
@@ -43,11 +44,8 @@ INTERVIEW_ASSISTANT_TYPE = "interview_assistant"
 # 它不读取 AI 助手五层记忆，也不把面试内容沉淀进 AI 助手长期记忆。
 
 
-@dataclass
-class InterviewWorkflowError(Exception):
-    status_code: int
-    code: int
-    message: str
+class InterviewWorkflowError(AppError):
+    """领域异常；由 app.core.errors 的全局处理器统一转成 HTTP 响应。"""
 
 
 class InterviewWorkflow:

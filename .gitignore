@@ -62,3 +62,4 @@ qdrant-data/
 
 # TypeScript incremental build cache
 *.tsbuildinfo
+docker-compose.override.yml

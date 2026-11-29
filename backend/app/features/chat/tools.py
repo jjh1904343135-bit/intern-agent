@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import anyio
+
 from app.agent_runtime.tools import RUNTIME_TOOL_DEFINITIONS, ToolRegistry, ToolRunContext
 from app.agent_runtime.providers.base import LLMProvider
 from app.features.applications.repository import ApplicationRepository
@@ -135,10 +137,10 @@ class ChatToolSet:
         if provider is not None:
             query_plan = await KnowledgeQueryRewriteTask(provider=provider).rewrite(message, request_id=request_id, trace=trace)
         service = KnowledgeRagService(self.db)
-        try:
-            return service.search(message, limit=limit, min_score=min_score, query_plan=query_plan)
-        except TypeError:
-            return service.search(message, limit=limit, min_score=min_score)
+        # 检索包含 embedding + Qdrant + 查库，均为同步 IO，放线程池执行。
+        return await anyio.to_thread.run_sync(
+            lambda: service.search(message, limit=limit, min_score=min_score, query_plan=query_plan)
+        )
 
     def news_search(self, *, message: str, args: dict[str, Any] | None = None) -> dict[str, Any]:
         args = args or {}

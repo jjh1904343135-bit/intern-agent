@@ -5,7 +5,9 @@ import json
 import httpx
 
 from app.features.telegram.client import TelegramBotClient, format_telegram_text, split_telegram_text
-from app.features.telegram.offset_store import TelegramUpdateOffsetStore
+import asyncio
+
+from app.features.telegram.offset_store import RedisOffsetStore
 
 
 def test_split_telegram_text_keeps_messages_under_limit() -> None:
@@ -125,12 +127,19 @@ def test_bot_client_does_not_close_injected_http_client() -> None:
     http_client.close()
 
 
-def test_update_offset_store_ignores_invalid_file_content(tmp_path) -> None:
-    path = tmp_path / "offset.txt"
-    path.write_text("broken", encoding="utf-8")
-    store = TelegramUpdateOffsetStore(path)
+def test_redis_offset_store_ignores_invalid_content() -> None:
+    class FakeRedis:
+        def __init__(self):
+            self.data = {"telegram:update_offset": "broken"}
 
-    assert store.read() is None
+        async def get(self, key):
+            return self.data.get(key)
 
-    store.write(12)
-    assert store.read() == 12
+        async def set(self, key, value):
+            self.data[key] = value
+
+    store = RedisOffsetStore(FakeRedis())
+
+    assert asyncio.run(store.read()) is None
+    asyncio.run(store.write(12))
+    assert asyncio.run(store.read()) == 12

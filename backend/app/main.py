@@ -1,65 +1,71 @@
-"""FastAPI application entrypoint."""
+"""FastAPI application entrypoint.
+
+API 进程只负责处理请求：慢任务（岗位同步、索引重建、简历解析、定时任务）
+全部交给 arq worker（``app.jobs.worker``），不再在 API 进程里起后台线程。
+"""
 
 from contextlib import asynccontextmanager
-import logging
-from threading import Thread
 
+import anyio
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 
+from app.commands.seed_default_user import ensure_default_admin_user
+from app.core.database import session_local
+from app.core.errors import register_exception_handlers
+from app.core.health_router import router as health_router
+from app.core.observability import RequestContextMiddleware, configure_logging
+from app.core.settings import settings
 from app.features.applications.router import router as application_router
 from app.features.auth.router import router as auth_router
 from app.features.chat.router import router as chat_router
 from app.features.dashboard.router import router as dashboard_router
-from app.core.health_router import router as health_router
 from app.features.interviews.router import router as interview_router
 from app.features.jobs.router import router as job_router
 from app.features.resumes.router import router as resume_router
 from app.features.scheduling.router import router as scheduled_task_router
 from app.features.telegram.router import router as telegram_router
-from app.core.database import session_local
-from app.core.settings import settings
-from app.commands.bootstrap_jobs import bootstrap_job_catalog
-from app.commands.reindex_embeddings import rebuild_search_indexes
-from app.commands.seed_default_user import ensure_default_admin_user
 
-logger = logging.getLogger(__name__)
+configure_logging(settings.log_level, json_output=settings.log_json)
 
 
-def _sync_jobs_and_indexes() -> None:
-    try:
-        bootstrap_job_catalog()
-        rebuild_search_indexes()
-    except Exception:  # noqa: BLE001 - background startup work must not kill the API.
-        logger.exception("Background job catalog bootstrap failed")
-
-
-def start_background_catalog_sync() -> Thread:
-    """Run slow external source synchronization after HTTP startup can finish."""
-
-    worker = Thread(target=_sync_jobs_and_indexes, name="job-catalog-bootstrap", daemon=True)
-    worker.start()
-    return worker
+def _seed_admin() -> None:
+    with session_local() as db:
+        ensure_default_admin_user(db)
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    """Bootstrap local data before serving requests."""
-    with session_local() as db:
-        ensure_default_admin_user(db)
-
-    # 外部岗位源可能分别等待网络超时，不能阻塞 HTTP 健康检查。
-    start_background_catalog_sync()
+    await anyio.to_thread.run_sync(_seed_admin)
     yield
 
 
-app = FastAPI(title=settings.app_name, version="0.1.0", lifespan=lifespan)
-app.include_router(health_router)
-app.include_router(auth_router)
-app.include_router(dashboard_router)
-app.include_router(job_router)
-app.include_router(resume_router)
-app.include_router(application_router)
-app.include_router(interview_router)
-app.include_router(chat_router)
-app.include_router(telegram_router)
-app.include_router(scheduled_task_router)
+def create_app() -> FastAPI:
+    application = FastAPI(title=settings.app_name, version="0.2.0", lifespan=lifespan)
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=[origin.strip() for origin in settings.cors_origins.split(",") if origin.strip()],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+        expose_headers=["X-Request-ID"],
+    )
+    application.add_middleware(RequestContextMiddleware)
+    register_exception_handlers(application)
+    for router in (
+        health_router,
+        auth_router,
+        dashboard_router,
+        job_router,
+        resume_router,
+        application_router,
+        interview_router,
+        chat_router,
+        telegram_router,
+        scheduled_task_router,
+    ):
+        application.include_router(router)
+    return application
+
+
+app = create_app()

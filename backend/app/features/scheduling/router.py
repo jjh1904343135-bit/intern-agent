@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends
-from fastapi.responses import JSONResponse
+from app.core.errors import AppError
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
@@ -34,7 +34,7 @@ def update_scheduled_task(
 ):
     data = _service(db).update_task_status(user_id=user_id, task_id=task_id, status=payload.status)
     if data is None:
-        return JSONResponse(status_code=404, content={"code": 6404, "message": "Scheduled task not found"})
+        raise AppError(status_code=404, code=6404, message="Scheduled task not found")
     return {"code": 0, "data": data}
 
 
@@ -63,5 +63,5 @@ def mark_task_inbox_read(
 ):
     data = _service(db).mark_inbox_read(user_id=user_id, inbox_id=inbox_id)
     if data is None:
-        return JSONResponse(status_code=404, content={"code": 6405, "message": "Task inbox item not found"})
+        raise AppError(status_code=404, code=6405, message="Task inbox item not found")
     return {"code": 0, "data": data}

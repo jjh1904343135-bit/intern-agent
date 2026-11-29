@@ -8,6 +8,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+import anyio
+
 from app.agent_runtime.contracts import ToolSpec
 
 
@@ -107,9 +109,17 @@ class ToolRegistry:
             if handler is None:
                 result[definition.name] = {"ok": False, "error": "tool_handler_unavailable"}
                 continue
-            payload = handler(context)
-            result[definition.name] = await payload if inspect.isawaitable(payload) else payload
+            result[definition.name] = await call_tool_handler(handler, context)
         return result
+
+async def call_tool_handler(handler, context):
+    """协程处理器直接 await；同步处理器（查库、embedding、Qdrant）放线程池，
+    避免一次工具调用阻塞整个事件循环、拖慢所有并发请求。"""
+    if inspect.iscoroutinefunction(handler):
+        return await handler(context)
+    payload = await anyio.to_thread.run_sync(handler, context)
+    return await payload if inspect.isawaitable(payload) else payload
+
 
 class SkillRegistry:
     def __init__(self, *, root: Path | None = None) -> None:

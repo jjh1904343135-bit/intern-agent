@@ -12,6 +12,8 @@ from app.features.chat.repository import ChatSessionRepository
 from app.features.chat.api_models import ChatStreamRequest
 from app.features.chat.workflow import ChatWorkflow, ChatWorkflowError
 from app.core.streaming import stream_event
+from app.core.redis import rate_limit
+from app.core.settings import settings
 
 router = APIRouter(prefix="/api/v1/chat", tags=["chat"])
 
@@ -33,14 +35,11 @@ def get_chat_session(
     user_id: str = Depends(get_current_user_id),
 ):
     service = ChatWorkflow(ChatSessionRepository(db))
-    try:
-        data = service.get_session(user_id=user_id, session_id=session_id)
-        return {"code": 0, "data": data}
-    except ChatWorkflowError as exc:
-        return JSONResponse(status_code=exc.status_code, content={"code": exc.code, "message": exc.message})
+    data = service.get_session(user_id=user_id, session_id=session_id)
+    return {"code": 0, "data": data}
 
 
-@router.post("/stream")
+@router.post("/stream", dependencies=[rate_limit("llm", limit=settings.rate_limit_llm_per_minute, window_seconds=60)])
 async def chat_stream(
     payload: ChatStreamRequest,
     db: Session = Depends(get_db),

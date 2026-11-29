@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from app.core.errors import AppError
+
 from typing import Any
 from uuid import uuid4
 
@@ -8,11 +9,8 @@ from app.features.chat.repository import ChatSessionRepository
 from app.prompts import PromptRegistry
 
 
-@dataclass
-class ChatWorkflowError(Exception):
-    status_code: int
-    code: int
-    message: str
+class ChatWorkflowError(AppError):
+    """领域异常；由 app.core.errors 的全局处理器统一转成 HTTP 响应。"""
 
 
 class ChatSessionService:

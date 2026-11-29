@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from app.core.errors import AppError
+
 import re
 from dataclasses import dataclass
 from datetime import date
@@ -28,11 +30,8 @@ from app.integrations.job_sources.sources import default_source_statuses, fetch_
 from app.integrations.vector_store.qdrant import search_similar_jobs
 
 
-@dataclass
-class JobServiceError(Exception):
-    status_code: int
-    code: int
-    message: str
+class JobServiceError(AppError):
+    """领域异常；由 app.core.errors 的全局处理器统一转成 HTTP 响应。"""
 
 
 @dataclass(frozen=True)

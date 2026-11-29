@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+from app.core.errors import AppError
+
 import json
 import re
-from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
@@ -16,11 +17,8 @@ from app.integrations.document_parsers.pdf import extract_resume_text, parse_res
 from app.utils.llm_json import LLMJsonError, extract_json_object
 
 
-@dataclass
-class ResumeWorkflowError(Exception):
-    status_code: int
-    code: int
-    message: str
+class ResumeWorkflowError(AppError):
+    """领域异常；由 app.core.errors 的全局处理器统一转成 HTTP 响应。"""
 
 
 class ResumeWorkflow:

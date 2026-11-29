@@ -6,6 +6,8 @@ from collections.abc import AsyncIterator
 from typing import Any
 from uuid import uuid4
 
+import anyio
+
 from app.agent_runtime import SqlRuntimeTrace
 from app.agent_runtime.providers.factory import get_provider
 from app.features.chat.agent import ChatAgent
@@ -120,10 +122,9 @@ class ChatWorkflow:
                 return
 
         history = list(session.messages or [])
-        memory = self.context.load_memory(
-            user_id=user_id,
-            query=effective_message,
-            recent_messages=history,
+        # 记忆召回 = BM25 + 向量检索 + embedding，同步 IO 放线程池。
+        memory = await anyio.to_thread.run_sync(
+            lambda: self.context.load_memory(user_id=user_id, query=effective_message, recent_messages=history)
         )
         route = self.route_policy.route(effective_message)
         turn = self.prompt_builder.build(

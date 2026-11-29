@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from app.core.errors import AppError
+
 from datetime import UTC, datetime
 
 import jwt
@@ -17,11 +18,8 @@ from app.features.auth.repository import UserRepository
 from app.commands.seed_default_user import normalize_login_identifier
 
 
-@dataclass
-class AuthServiceError(Exception):
-    status_code: int
-    code: int
-    message: str
+class AuthServiceError(AppError):
+    """领域异常；由 app.core.errors 的全局处理器统一转成 HTTP 响应。"""
 
 
 class AuthService:

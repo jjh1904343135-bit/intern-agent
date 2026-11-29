@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from app.core.errors import AppError
+
 import json
 from typing import Any
 from uuid import uuid4
@@ -16,11 +17,8 @@ from app.integrations.job_sources.discovery import extract_skills
 from app.utils.llm_json import LLMJsonError, extract_json_object
 
 
-@dataclass
-class ResumeOptimizationWorkflowError(Exception):
-    status_code: int
-    code: int
-    message: str
+class ResumeOptimizationWorkflowError(AppError):
+    """领域异常；由 app.core.errors 的全局处理器统一转成 HTTP 响应。"""
 
 
 class ResumeOptimizationWorkflow:

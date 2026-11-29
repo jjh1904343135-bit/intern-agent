@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from app.core.errors import AppError
+
 from datetime import UTC, datetime
 
 from app.features.applications.repository import ApplicationRepository
@@ -8,11 +9,8 @@ from app.features.jobs.repository import JobRepository
 from app.features.resumes.repository import ResumeRepository
 
 
-@dataclass
-class ApplicationServiceError(Exception):
-    status_code: int
-    code: int
-    message: str
+class ApplicationServiceError(AppError):
+    """领域异常；由 app.core.errors 的全局处理器统一转成 HTTP 响应。"""
 
 
 class ApplicationService:

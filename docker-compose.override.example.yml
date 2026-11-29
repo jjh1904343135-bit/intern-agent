@@ -1,0 +1,12 @@
+# 本地开发：cp docker-compose.override.example.yml docker-compose.override.yml
+# 把数据服务端口暴露到宿主机，方便本机直接跑 pytest / alembic / IDE 调试。
+services:
+  postgres:
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+  redis:
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+  qdrant:
+    ports:
+      - "${QDRANT_PORT:-6333}:6333"

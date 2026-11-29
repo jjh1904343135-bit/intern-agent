@@ -14,6 +14,8 @@ from app.features.resumes.repository import ResumeRepository
 from app.features.interviews.api_models import StartInterviewRequest, SubmitInterviewAnswerRequest
 from app.features.interviews.workflow import InterviewWorkflow, InterviewWorkflowError
 from app.core.streaming import encode_sse_event, stream_event
+from app.core.redis import rate_limit
+from app.core.settings import settings
 
 router = APIRouter(prefix="/api/v1/interview", tags=["interview"])
 
@@ -25,20 +27,17 @@ def start_interview_session(
     user_id: str = Depends(get_current_user_id),
 ):
     service = InterviewWorkflow(InterviewSessionRepository(db), JobRepository(db), ResumeRepository(db))
-    try:
-        data = service.start_session(
-            user_id=user_id,
-            job_id=payload.job_id,
-            mode=payload.mode,
-            resume_id=payload.resume_id,
-            force_new=payload.force_new,
-        )
-        return {"code": 0, "data": data}
-    except InterviewWorkflowError as exc:
-        return JSONResponse(status_code=exc.status_code, content={"code": exc.code, "message": exc.message})
+    data = service.start_session(
+        user_id=user_id,
+        job_id=payload.job_id,
+        mode=payload.mode,
+        resume_id=payload.resume_id,
+        force_new=payload.force_new,
+    )
+    return {"code": 0, "data": data}
 
 
-@router.post("/session/{session_id}/answer")
+@router.post("/session/{session_id}/answer", dependencies=[rate_limit("llm", limit=settings.rate_limit_llm_per_minute, window_seconds=60)])
 async def submit_interview_answer(
     session_id: str,
     payload: SubmitInterviewAnswerRequest,
@@ -46,14 +45,11 @@ async def submit_interview_answer(
     user_id: str = Depends(get_current_user_id),
 ):
     service = InterviewWorkflow(InterviewSessionRepository(db), JobRepository(db), ResumeRepository(db))
-    try:
-        data = await service.submit_answer(user_id=user_id, session_id=session_id, answer=payload.answer)
-        return {"code": 0, "data": data}
-    except InterviewWorkflowError as exc:
-        return JSONResponse(status_code=exc.status_code, content={"code": exc.code, "message": exc.message})
+    data = await service.submit_answer(user_id=user_id, session_id=session_id, answer=payload.answer)
+    return {"code": 0, "data": data}
 
 
-@router.post("/session/{session_id}/answer/stream")
+@router.post("/session/{session_id}/answer/stream", dependencies=[rate_limit("llm", limit=settings.rate_limit_llm_per_minute, window_seconds=60)])
 async def submit_interview_answer_stream(
     session_id: str,
     payload: SubmitInterviewAnswerRequest,
@@ -87,11 +83,8 @@ def get_interview_session(
     user_id: str = Depends(get_current_user_id),
 ):
     service = InterviewWorkflow(InterviewSessionRepository(db), JobRepository(db), ResumeRepository(db))
-    try:
-        data = service.get_session(user_id=user_id, session_id=session_id)
-        return {"code": 0, "data": data}
-    except InterviewWorkflowError as exc:
-        return JSONResponse(status_code=exc.status_code, content={"code": exc.code, "message": exc.message})
+    data = service.get_session(user_id=user_id, session_id=session_id)
+    return {"code": 0, "data": data}
 
 
 @router.post("/session/{session_id}/finish")
@@ -101,11 +94,8 @@ def finish_interview_session(
     user_id: str = Depends(get_current_user_id),
 ):
     service = InterviewWorkflow(InterviewSessionRepository(db), JobRepository(db), ResumeRepository(db))
-    try:
-        data = service.finish_session(user_id=user_id, session_id=session_id)
-        return {"code": 0, "data": data}
-    except InterviewWorkflowError as exc:
-        return JSONResponse(status_code=exc.status_code, content={"code": exc.code, "message": exc.message})
+    data = service.finish_session(user_id=user_id, session_id=session_id)
+    return {"code": 0, "data": data}
 
 
 @router.get("/sessions")
@@ -125,8 +115,5 @@ def get_interview_report(
     user_id: str = Depends(get_current_user_id),
 ):
     service = InterviewWorkflow(InterviewSessionRepository(db), JobRepository(db), ResumeRepository(db))
-    try:
-        data = service.get_report(user_id=user_id, session_id=session_id)
-        return {"code": 0, "data": data}
-    except InterviewWorkflowError as exc:
-        return JSONResponse(status_code=exc.status_code, content={"code": exc.code, "message": exc.message})
+    data = service.get_report(user_id=user_id, session_id=session_id)
+    return {"code": 0, "data": data}
