@@ -36,6 +36,23 @@ def ollama_format(schema: dict[str, Any]) -> dict[str, Any] | str:
     return "json"
 
 
+def _with_schema_instruction(messages: list[AgentMessage], schema: dict[str, Any]) -> list[AgentMessage]:
+    required = schema.get("required") or []
+    instruction = (
+        "\n\n输出格式：只输出一个 JSON 对象，符合以下 JSON Schema"
+        + (f"，且必须包含字段：{', '.join(required)}" if required else "")
+        + "。schema 未列出的有用字段也可以保留。\n"
+        + json.dumps(schema, ensure_ascii=False)
+    )
+    result = list(messages)
+    for index in range(len(result) - 1, -1, -1):
+        if result[index].role == "system":
+            item = result[index]
+            result[index] = AgentMessage(role="system", content=item.content + instruction, name=item.name)
+            return result
+    return [AgentMessage(role="system", content=instruction.strip()), *result]
+
+
 class OllamaProviderError(RuntimeError):
     def __init__(self, message: str, *, error_type: str = "provider_error") -> None:
         super().__init__(message)
@@ -111,6 +128,11 @@ class OllamaProvider(LLMProvider):
             options["num_predict"] = int(kwargs["max_tokens"])
         if settings.ollama_num_ctx:
             options["num_ctx"] = settings.ollama_num_ctx
+        fmt = ollama_format(response_schema) if response_schema else None
+        if fmt == "json":
+            # 开放 schema 不做约束解码（否则未声明字段会被丢弃），但必须把字段契约告诉模型，
+            # 否则模型不知道哪些字段必填（简历优化实测漏字段 → invalid_structured_response）。
+            messages = _with_schema_instruction(messages, response_schema)
         payload: dict[str, Any] = {
             "model": self._model,
             "messages": [self._message_dict(item) for item in messages],
@@ -122,8 +144,8 @@ class OllamaProvider(LLMProvider):
             payload["options"] = options
         if tools:
             payload["tools"] = [tool.to_provider_dict() for tool in tools]
-        if response_schema:
-            payload["format"] = ollama_format(response_schema)
+        if fmt is not None:
+            payload["format"] = fmt
         return payload
 
     @staticmethod

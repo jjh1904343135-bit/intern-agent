@@ -28,6 +28,8 @@ def _load_model():
         from fastembed.rerank.cross_encoder import TextCrossEncoder
 
         with _lock:
+            if settings.rerank_model_path:
+                return TextCrossEncoder(settings.rerank_model, specific_model_path=settings.rerank_model_path)
             return TextCrossEncoder(settings.rerank_model, cache_dir=settings.rerank_cache_dir or None, local_files_only=settings.rerank_local_only)
     except Exception as exc:  # noqa: BLE001 - 模型不可用时退回启发式重排
         logger.warning("reranker_unavailable", extra={"model": settings.rerank_model, "error": type(exc).__name__})

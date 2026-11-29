@@ -14,7 +14,25 @@ from app.features.jobs.repository import JobRepository
 from app.features.resumes.optimization_repository import ResumeOptimizationRepository
 from app.features.resumes.repository import ResumeRepository
 from app.integrations.job_sources.discovery import extract_skills
+from app.features.resumes.planner import ResumeRewritePlanner, apply_review, review_summary
 from app.utils.llm_json import LLMJsonError, extract_json_object
+
+
+# 改写建议条目的字段契约：schema 里不声明 items 时模型会自创字段名（before/after 等），
+# 下游与评审读到的 optimized_bullet 为空（真实模型测试发现评审把 3 条全判为“内容为空”）。
+REWRITE_ITEM_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "section": {"type": "string"},
+        "original_bullet": {"type": "string", "description": "简历原文"},
+        "optimized_bullet": {"type": "string", "description": "改写后的句子，只能使用原文中已有的事实"},
+        "rationale": {"type": "string"},
+        "target_requirement": {"type": "string"},
+        "confidence": {"type": "string", "enum": ["high", "medium", "low"]},
+        "risk_level": {"type": "string", "enum": ["low", "medium", "high"]},
+    },
+    "required": ["section", "original_bullet", "optimized_bullet", "rationale"],
+}
 
 
 class ResumeOptimizationWorkflowError(AppError):
@@ -93,16 +111,11 @@ class ResumeOptimizationWorkflow:
         status = "fallback"
         error_message = None
         report = fallback
+        plan: dict[str, Any] | None = None
+        review: dict[str, Any] = {}
+        compact_resume = self._compact_resume(resume.parsed_content)
+        target_context = self._target_context(job=job, raw_jd=cleaned_raw_jd, target_profile=target_profile)
         try:
-            rendered = PromptRegistry().render(
-                "resume/optimization",
-                {
-                    "resume_json": json.dumps(self._compact_resume(resume.parsed_content), ensure_ascii=False),
-                    "target_context": json.dumps(self._target_context(job=job, raw_jd=cleaned_raw_jd, target_profile=target_profile), ensure_ascii=False),
-                    "input_health": json.dumps(input_health, ensure_ascii=False),
-                    "resume_already_submitted": str(resume_already_submitted).lower(),
-                },
-            )
             run_key = f"resume-optimize:{uuid4()}"
             trace = SqlRuntimeTrace(
                 self.resume_repository.db,
@@ -113,6 +126,19 @@ class ResumeOptimizationWorkflow:
                 user_id=user_id,
                 safe_metadata={"resume_id": resume_id, "job_id": job_id},
             ).start()
+            planner = ResumeRewritePlanner(provider=provider, trace=trace, run_key=run_key)
+            # 1) Plan: align JD requirements with resume evidence; gaps stay gaps
+            plan = None if resume_already_submitted else await planner.plan(resume=compact_resume, target=target_context)
+            rendered = PromptRegistry().render(
+                "resume/optimization",
+                {
+                    "resume_json": json.dumps(compact_resume, ensure_ascii=False),
+                    "target_context": json.dumps({**target_context, **({"rewrite_plan": plan} if plan else {})}, ensure_ascii=False),
+                    "input_health": json.dumps(input_health, ensure_ascii=False),
+                    "resume_already_submitted": str(resume_already_submitted).lower(),
+                },
+            )
+            # 2) Execute: generate the report following the plan
             result = await AgentRuntime(provider=provider).execute(
                 RuntimeRequest(
                     run_key=run_key,
@@ -130,7 +156,7 @@ class ResumeOptimizationWorkflow:
                         "properties": {
                             "target_profile": {"type": "object"},
                             "experience_mapping": {"type": "array"},
-                            "rewrite_suggestions": {"type": "array"},
+                            "rewrite_suggestions": {"type": "array", "items": REWRITE_ITEM_SCHEMA},
                             "quality_gate": {"type": "object"},
                             "interview_handoff": {"type": "object"},
                         },
@@ -141,13 +167,8 @@ class ResumeOptimizationWorkflow:
                     model_options={"temperature": 0.1, "max_tokens": 2200},
                 )
             )
-            trace.finish(
-                status=result.status,
-                provider=result.provider,
-                model=result.model,
-                error_code=None if result.status == "completed" else result.finish_reason,
-            )
             if result.status != "completed":
+                trace.finish(status=result.status, provider=result.provider, model=result.model, error_code=result.finish_reason)
                 raise RuntimeError(result.finish_reason)
             payload = extract_json_object(result.content)
             report = self._normalize_report(
@@ -157,11 +178,21 @@ class ResumeOptimizationWorkflow:
                 target_profile=target_profile,
                 resume_already_submitted=resume_already_submitted,
             )
+            # 3) Reflect: independent reviewer; revise once with feedback, drop fabrications
+            report, review = await self._reflect(
+                planner=planner, report=report, resume=compact_resume, target=target_context,
+                rendered=rendered, provider=provider, trace=trace, run_key=run_key,
+            )
+            trace.finish(status="completed", provider=result.provider, model=result.model)
             source = provider.name
             status = "ready"
         except (ClaudeProviderError, LLMJsonError, ValueError, TypeError, RuntimeError) as exc:
             error_message = str(exc)
 
+        if plan:
+            report["plan"] = plan
+        if review:
+            report["review"] = review
         record = self.optimization_repository.create(
             user_id=user_id,
             resume_id=resume_id,
@@ -175,6 +206,59 @@ class ResumeOptimizationWorkflow:
             error_message=error_message,
         )
         return self._public_payload(record)
+
+    async def _reflect(self, *, planner, report, resume, target, rendered, provider, trace, run_key) -> tuple[dict[str, Any], dict[str, Any]]:
+        suggestions = list(report.get("rewrite_suggestions") or [])
+        if not suggestions:
+            return report, {}
+        verdicts = await planner.review(resume=resume, target=target, suggestions=suggestions)
+        passed, revise, rejected = apply_review(suggestions, verdicts)
+        revised_ok: list[dict[str, Any]] = []
+        rounds = 1
+        if revise:
+            rounds = 2
+            feedback = [
+                {
+                    "original_bullet": item.get("original_bullet"),
+                    "previous": item.get("optimized_bullet"),
+                    "reviewer_feedback": (item.get("review") or {}).get("feedback"),
+                }
+                for item in revise
+            ]
+            instruction = (
+                "\n\n评审认为以下改写需要修订（仍然不得编造任何原简历中没有的事实）。"
+                '只输出 JSON：{"rewrite_suggestions": [...]}，只包含这些条目的修订版：\n'
+            )
+            retry = await AgentRuntime(provider=provider).execute(
+                RuntimeRequest(
+                    run_key=f"{run_key}:revise",
+                    request_id=run_key,
+                    workflow="resume_optimize",
+                    component="resume_optimization_revise",
+                    assistant_type="resume_assistant",
+                    mode="model_task",
+                    messages=(
+                        AgentMessage(role="system", content=rendered.system),
+                        AgentMessage(role="user", content=rendered.user + instruction + json.dumps(feedback, ensure_ascii=False)),
+                    ),
+                    response_schema={"type": "object", "properties": {"rewrite_suggestions": {"type": "array", "items": REWRITE_ITEM_SCHEMA}}, "required": ["rewrite_suggestions"]},
+                    policy=RuntimePolicy(max_model_rounds=1),
+                    recorder=trace,
+                    model_options={"temperature": 0.1, "max_tokens": 1200},
+                )
+            )
+            if retry.status == "completed":
+                try:
+                    candidates = [item for item in extract_json_object(retry.content).get("rewrite_suggestions") or [] if isinstance(item, dict)]
+                except LLMJsonError:
+                    candidates = []
+                second = await planner.review(resume=resume, target=target, suggestions=candidates)
+                ok, _, failed = apply_review(candidates, second)
+                # 二次评审只接受被明确判为通过的条目
+                revised_ok = [item for item in ok if item.get("review")]
+                rejected.extend(failed)
+        report["rewrite_suggestions"] = [*passed, *revised_ok]
+        return report, review_summary(passed=passed, revised_ok=revised_ok, rejected=rejected, total=len(suggestions), rounds=rounds)
 
     def latest(self, *, user_id: str, resume_id: str, job_id: str | None = None) -> dict[str, Any] | None:
         record = self.optimization_repository.get_latest(user_id=user_id, resume_id=resume_id, job_id=job_id)

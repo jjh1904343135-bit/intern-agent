@@ -93,6 +93,7 @@ class Settings(BaseSettings):
     # 交叉编码器重排：置空则只用启发式加权重排
     rerank_model: str = "BAAI/bge-reranker-base"
     rerank_cache_dir: str | None = None
+    rerank_model_path: str | None = None  # 本地 ONNX 模型目录（离线/内网部署，优先于在线下载）
     rerank_local_only: bool = True  # 只用本地已下载模型，避免请求路径里触发 1GB 下载
     rerank_weight: float = 0.7  # 最终分 = w*交叉编码器 + (1-w)*启发式
     memory_auto_confirm_threshold: float = 0.8
