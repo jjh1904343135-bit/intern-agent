@@ -43,7 +43,7 @@ jobs:
           cache: pip
           cache-dependency-path: backend/requirements*.txt
       - run: pip install -r requirements-dev.txt
-      - run: alembic upgrade head
+      # conftest 会自动创建 internagent_test 并迁移，测试永远不连业务库
       - run: pytest -q
       # 离线契约评测 + 模型在环评测的链路冒烟（mock provider，不调用真实模型）
       - run: python -m evals.agent.run_live_agent_eval --provider mock --only tool-schedule-daily,no-tool-greeting,honesty-empty-jobs,injection-jd
