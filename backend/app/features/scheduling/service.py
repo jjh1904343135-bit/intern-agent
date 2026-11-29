@@ -73,10 +73,11 @@ class ScheduledTaskService:
         provider: LLMProvider | None = None,
         request_id: str | None = None,
         trace: SqlRuntimeTrace | None = None,
+        assume_create: bool = False,
     ) -> ScheduledTaskChatResult:
         current = now or datetime.utcnow()
         parser_now = current if now is not None else self._utc_to_local(current, settings.telegram_timezone)
-        intent = self.detector.detect(message, now=parser_now, timezone_name=settings.telegram_timezone)
+        intent = self.detector.detect(message, now=parser_now, timezone_name=settings.telegram_timezone, assume_create=assume_create)
         if intent.handled and intent.action != "clarify":
             return self._handle_intent(
                 intent=intent,

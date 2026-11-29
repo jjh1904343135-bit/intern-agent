@@ -47,3 +47,14 @@ class ChatSessionDetail(BaseModel):
     workflow_status: dict | None
     updated_at: str | None
     created_at: str | None
+
+
+class ApprovalDecisionItem(BaseModel):
+    call_id: str = Field(max_length=100)
+    approved: bool
+    arguments: dict | None = None  # 审批人可以修改参数后再批准
+    reason: str | None = Field(default=None, max_length=300)
+
+
+class ResumeRunRequest(BaseModel):
+    decisions: list[ApprovalDecisionItem] = Field(min_length=1, max_length=10)

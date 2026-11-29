@@ -1,5 +1,5 @@
 from app.features.applications.model import Application
-from app.agent_runtime.models import AgentRun, AgentStepRecord
+from app.agent_runtime.models import AgentCheckpoint, AgentRun, AgentStepRecord
 from app.features.memory.model import AssistantMemory
 from app.features.memory.projection_model import MemoryProjectionState
 from app.features.chat.model import ChatSession
@@ -14,6 +14,7 @@ from app.features.auth.model import User
 
 __all__ = [
     "Application",
+    "AgentCheckpoint",
     "AgentRun",
     "AgentStepRecord",
     "AssistantMemory",

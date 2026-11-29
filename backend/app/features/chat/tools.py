@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import anyio
 
+from app.core.errors import AppError
 from app.agent_runtime.tools import RUNTIME_TOOL_DEFINITIONS, ToolRegistry, ToolRunContext
 from app.agent_runtime.providers.base import LLMProvider
 from app.features.applications.repository import ApplicationRepository
@@ -12,11 +14,9 @@ from app.features.resumes.optimization_repository import ResumeOptimizationRepos
 from app.features.resumes.repository import ResumeRepository
 from app.features.applications.service import ApplicationService
 from app.features.jobs.service import JobService, JobServiceError
-from app.features.jobs.match_explanation_task import JobMatchExplanationTask
 from app.features.knowledge.rag import KnowledgeQueryRewriteTask, KnowledgeRagService
 from app.features.knowledge.news_search import NewsSearchService
 from app.features.resumes.optimization import ResumeOptimizationWorkflow
-from app.integrations.job_sources.discovery import extract_skills
 
 
 class ChatToolSet:
@@ -44,7 +44,13 @@ class ChatToolSet:
         provider: LLMProvider | None = None,
         request_id: str | None = None,
         trace=None,
+        session_id: str | None = None,
+        channel: str = "web",
+        telegram_chat_id: str | None = None,
+        allow_write: bool = False,
     ) -> dict[str, Any]:
+        """执行一个或多个工具。匹配解释不再在工具内部隐式调用 LLM（之前每次搜索串行 3 次），
+        由 Agent 结合 job_search 与 resume_profile 的观察自行生成，延迟与成本都可控。"""
         context = ToolRunContext(
             user_id=user_id,
             intent=intent,
@@ -53,17 +59,12 @@ class ChatToolSet:
             provider=provider,
             request_id=request_id,
             trace=trace,
+            session_id=session_id,
+            channel=channel,
+            telegram_chat_id=telegram_chat_id,
+            allow_write=allow_write,
         )
-        result = await self.registry.run_many(context=context, tools=tools)
-        if "job_search" in result and provider is not None:
-            result["job_search"] = await self._enrich_job_explanations(
-                payload=result["job_search"],
-                resume_profile=result.get("resume_profile") or self.resume_profile(user_id=user_id),
-                provider=provider,
-                request_id=request_id,
-                trace=trace,
-            )
-        return result
+        return await self.registry.run_many(context=context, tools=tools)
 
     def _resume_profile_tool(self, context: ToolRunContext) -> dict[str, Any]:
         args = context.tool_args.get("resume_profile") or {}
@@ -116,6 +117,99 @@ class ChatToolSet:
 
     def _news_search_tool(self, context: ToolRunContext) -> dict[str, Any]:
         return self.news_search(message=context.message, args=context.tool_args.get("news_search") or {})
+
+    def _memory_search_tool(self, context: ToolRunContext) -> dict[str, Any]:
+        args = context.tool_args.get("memory_search") or {}
+        from app.features.chat.context import ChatContextAssembler
+
+        memory = ChatContextAssembler(self.db).load_memory(user_id=context.user_id, query=str(args.get("query") or context.message))
+        items = [
+            {"content": item.get("content") or item.get("summary"), "source": item.get("source") or "memory"}
+            for item in [*(memory.get("rag_items") or []), *(memory.get("delta_items") or [])]
+        ][: normalize_limit(args.get("limit"), default=5, maximum=10)]
+        return {"available": bool(items), "count": len(items), "items": items}
+
+    def _remember_fact_tool(self, context: ToolRunContext) -> dict[str, Any]:
+        args = context.tool_args.get("remember_fact") or {}
+        from app.features.memory.repository import AssistantMemoryRepository
+
+        key = re.sub(r"[^a-z0-9_]+", "_", str(args.get("key") or "").lower()).strip("_")[:60] or "fact"
+        fact = str(args.get("fact") or "").strip()[:300]
+        if not fact:
+            return {"ok": False, "error": "empty_fact"}
+        saved = AssistantMemoryRepository(self.db).upsert(
+            user_id=context.user_id,
+            scope_type="global",
+            key=key,
+            memory_kind=str(args.get("category") or "profile"),
+            value={"fact": fact},
+            summary=fact,
+            confidence=0.8,
+            source="chat_agent",
+            source_ref={"session_id": context.session_id, "request_id": context.request_id},
+        )
+        return {"ok": True, "key": key, "memory_id": str(saved.get("id")), "summary": fact}
+
+    def _save_job_tool(self, context: ToolRunContext) -> dict[str, Any]:
+        args = context.tool_args.get("save_job") or {}
+        job_id = clean_optional_string(args.get("job_id"))
+        if not job_id:
+            return {"ok": False, "error": "job_id_required"}
+        service = ApplicationService(ApplicationRepository(self.db), JobRepository(self.db), ResumeRepository(self.db))
+        try:
+            item = service.create_application(user_id=context.user_id, job_id=job_id, cover_letter=clean_optional_string(args.get("note")))
+        except AppError as exc:
+            return {"ok": False, "error": "save_job_failed", "code": exc.code, "message": exc.message}
+        return {"ok": True, "application_id": item.get("application_id"), "status": item.get("status"), "job": item.get("job")}
+
+    def _update_application_status_tool(self, context: ToolRunContext) -> dict[str, Any]:
+        args = context.tool_args.get("update_application_status") or {}
+        service = ApplicationService(ApplicationRepository(self.db), JobRepository(self.db), ResumeRepository(self.db))
+        transitions = {
+            "opened": service.mark_opened,
+            "applied_manual": service.mark_applied,
+            "waiting_feedback": service.mark_waiting_feedback,
+            "interviewing": service.mark_interviewing,
+            "closed": service.mark_closed,
+        }
+        handler = transitions.get(str(args.get("status")))
+        if handler is None:
+            return {"ok": False, "error": "unsupported_status"}
+        try:
+            item = handler(user_id=context.user_id, application_id=str(args.get("application_id")))
+        except AppError as exc:
+            return {"ok": False, "error": "status_update_failed", "code": exc.code, "message": exc.message}
+        return {"ok": True, "application_id": item.get("application_id"), "status": item.get("status"), "timeline": item.get("timeline")}
+
+    async def _manage_scheduled_task_tool(self, context: ToolRunContext) -> dict[str, Any]:
+        args = context.tool_args.get("manage_scheduled_task") or {}
+        from app.features.scheduling.repository import ScheduledTaskRepository
+        from app.features.scheduling.service import ScheduledTaskService
+
+        action = str(args.get("action") or "create")
+        request = str(args.get("request") or context.message).strip()
+        # 结构化动作 + 自然语言参数：时间解析仍走确定性解析器（失败再用 LLM 抽取），模型只决定“做不做、做什么”。
+        phrased = {
+            "list": "列出我的定时任务",
+            "pause": f"暂停任务 {request}",
+            "resume": f"恢复任务 {request}",
+            "cancel": f"取消任务 {request}",
+        }.get(action, request)
+        service = ScheduledTaskService(repository=ScheduledTaskRepository(self.db))
+        result = await service.handle_chat_message_async(
+            user_id=context.user_id,
+            message=phrased,
+            session_id=context.session_id,
+            channel=context.channel,
+            telegram_chat_id=context.telegram_chat_id,
+            provider=context.provider,
+            request_id=context.request_id,
+            trace=context.trace,
+            assume_create=action == "create",
+        )
+        if not result.handled:
+            return {"ok": False, "error": "schedule_not_understood", "hint": "请向用户确认具体时间（如 每天9点 / 明天下午3点）和要执行的内容。"}
+        return {"ok": result.action != "clarify", "action": result.action, "reply": result.reply, "metadata": result.metadata or {}}
 
     def _assistant_memory_tool(self, context: ToolRunContext) -> dict[str, Any]:
         return {"available": True, "source": "chat_service_context", "automatic_context": True, "intent": context.intent}
@@ -176,10 +270,11 @@ class ChatToolSet:
 
     def job_search(self, *, user_id: str, message: str, args: dict[str, Any] | None = None) -> dict[str, Any]:
         args = args or {}
-        keyword = clean_optional_string(args.get("keyword")) or keyword_from_message(message)
-        city = clean_optional_string(args.get("city")) or city_from_message(message)
-        experience = normalize_experience(args.get("experience")) or ("intern" if any(token in message.lower() for token in ["实习", "intern"]) else None)
-        skills = tuple(clean_skills(args.get("skills")) or extract_skills(message))
+        # 参数完全由模型决定、schema 约束；不再用关键词表从原句里“猜”参数覆盖模型。
+        keyword = clean_optional_string(args.get("keyword"))
+        city = clean_optional_string(args.get("city"))
+        experience = normalize_experience(args.get("experience"))
+        skills = tuple(clean_skills(args.get("skills")))
         service = JobService(JobRepository(self.db), ResumeRepository(self.db))
         try:
             payload = service.search_jobs(user_id=user_id, keyword=keyword, city=city, limit=30)
@@ -220,6 +315,7 @@ class ChatToolSet:
             ],
             "jobs": [
                 {
+                    "job_id": job.get("job_id") or job.get("id"),
                     "raw_title": job.get("raw_title"),
                     "canonical_title": job.get("canonical_title"),
                     "function": job.get("function"),
@@ -271,44 +367,6 @@ class ChatToolSet:
                 )
         return {"total": payload.get("total", 0), "statuses": statuses, "items": items}
 
-    async def _enrich_job_explanations(
-        self,
-        *,
-        payload: dict[str, Any],
-        resume_profile: dict[str, Any],
-        provider: LLMProvider,
-        request_id: str | None,
-        trace=None,
-    ) -> dict[str, Any]:
-        if provider.name.lower() == "mock":
-            return payload
-        jobs = list(payload.get("jobs") or [])
-        if not jobs:
-            return payload
-        explainer = JobMatchExplanationTask(provider=provider)
-        enriched: list[dict[str, Any]] = []
-        for index, job in enumerate(jobs):
-            if index >= 3:
-                enriched.append(job)
-                continue
-            explanation = await explainer.explain(
-                job=job,
-                resume_profile=resume_profile,
-                score_dimensions=list(job.get("score_dimensions") or []),
-                request_id=request_id,
-                trace=trace,
-            )
-            enriched_job = dict(job)
-            enriched_job["llm_match_explanation"] = explanation
-            enriched_job["explanation"] = explanation.get("explanation") or enriched_job.get("explanation")
-            enriched_job["matched_skills"] = explanation.get("matched_skills") or enriched_job.get("matched_skills") or []
-            enriched_job["missing_skills"] = explanation.get("missing_skills") or enriched_job.get("missing_skills") or []
-            enriched_job["application_priority"] = explanation.get("application_priority") or enriched_job.get("application_priority")
-            enriched.append(enriched_job)
-        payload = dict(payload)
-        payload["jobs"] = enriched
-        payload["explanation_source"] = "llm_top3"
-        return payload
 
 def _job_search_error_payload(
     *,
@@ -333,46 +391,6 @@ def _job_search_error_payload(
         "jobs": [],
         "apply_urls": [],
     }
-
-
-def keyword_from_message(message: str) -> str | None:
-    lowered = message.lower()
-    terms: list[str] = []
-    keyword_rules = [
-        ("腾讯", ("腾讯", "tencent")),
-        ("阿里", ("阿里", "alibaba")),
-        ("字节", ("字节", "bytedance", "抖音")),
-        ("美团", ("美团", "meituan")),
-        ("百度", ("百度", "baidu")),
-        ("京东", ("京东", "jd")),
-        ("网易", ("网易", "netease")),
-        ("小米", ("小米", "xiaomi")),
-        ("快手", ("快手", "kuaishou")),
-        ("华为", ("华为", "huawei")),
-        ("小红书", ("小红书", "xiaohongshu")),
-        ("Java", ("java",)),
-        ("后端", ("后端", "backend", "服务端", "开发岗")),
-        ("开发", ("开发", "工程师")),
-        ("前端", ("前端", "frontend", "react", "next.js")),
-        ("算法", ("算法", "机器学习", "推荐", "搜索", "llm", "ai")),
-        ("产品", ("产品", "product", "pm")),
-        ("数据", ("数据", "data", "sql")),
-        ("测试", ("测试", "qa", "test")),
-        ("咨询", ("咨询", "consult")),
-    ]
-    for label, tokens in keyword_rules:
-        if any(token in lowered for token in tokens):
-            terms.append(label)
-    return " ".join(dict.fromkeys(terms)) or None
-
-
-def city_from_message(message: str) -> str | None:
-    for city in ["北京", "上海", "深圳", "杭州", "广州", "成都", "南京", "武汉", "西安", "Remote", "San Francisco", "Singapore"]:
-        if city.lower() in message.lower():
-            return city
-    return None
-
-
 
 
 def clean_optional_string(value: Any) -> str | None:

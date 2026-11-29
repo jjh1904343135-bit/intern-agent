@@ -8,7 +8,7 @@ from typing import Any
 from app.features.interviews.evaluation_task import analyze_answer, select_followup_strategy
 from app.features.interviews.state_models import CandidateProfile, JobProfile
 from app.features.interviews.question_planner import build_question_plan
-from app.features.chat.routing import ChatRoutePolicy
+from app.agent_runtime.tools import chat_agent_tool_specs
 from app.agent_runtime.tools import tool_specs_for_names
 from app.agent_runtime.providers.base import LLMProvider
 from app.features.reflection.service import ReflectionService
@@ -34,26 +34,21 @@ def evaluate_agent_cases() -> dict[str, Any]:
     resume_cases = load_jsonl(GOLDEN_DIR / "resume_score_cases.jsonl")
     reflection_cases = load_jsonl(GOLDEN_DIR / "reflection_cases.jsonl")
 
-    intent_hits = 0
+    # 注意：这里只做离线“契约”检查——期望工具是否暴露给模型、schema 是否支持期望参数。
+    # 模型是否真的选对工具/参数，由 evals/agent/run_live_agent_eval.py 用真实模型跑完整 Runtime 衡量。
+    exposed = {item.name: item for item in chat_agent_tool_specs()}
     tool_hits = 0
     arg_hits = 0
     arg_total = 0
-    route_policy = ChatRoutePolicy()
     for case in chat_cases:
-        turn = route_policy.route(case["input"])
-        if turn.intent == case["expected_intent"]:
-            intent_hits += 1
-        else:
-            failed.append(f"{case['id']}: intent {turn.intent} != {case['expected_intent']}")
         expected_tools = set(case.get("expected_tools") or [])
-        if expected_tools.issubset(set(turn.visible_tools)):
+        if expected_tools.issubset(exposed):
             tool_hits += 1
         else:
-            failed.append(f"{case['id']}: missing tools {sorted(expected_tools - set(turn.visible_tools))}")
+            failed.append(f"{case['id']}: tools not exposed {sorted(expected_tools - set(exposed))}")
         if expected := (case.get("expected_tool_args") or {}).get("job_search"):
             arg_total += 1
-            specs = {item.name: item for item in tool_specs_for_names(list(turn.visible_tools))}
-            fields = set((specs.get("job_search").parameters.get("properties") or {}) if specs.get("job_search") else {})
+            fields = set(exposed["job_search"].parameters.get("properties") or {})
             required_fields = {"keyword"} | ({"city"} if expected.get("city") else set())
             if required_fields.issubset(fields):
                 arg_hits += 1
@@ -62,18 +57,8 @@ def evaluate_agent_cases() -> dict[str, Any]:
 
     rag_hits = 0
     for case in rag_cases:
-        tool_context = {
-            "knowledge_search": {
-                "available": True,
-                "query": case["input"],
-                "total": len(case.get("mock_hits") or []),
-                "source": "knowledge_rag",
-                "hits": case.get("mock_hits") or [],
-            }
-        }
-        turn = route_policy.route(case["input"])
-        observation = json.dumps(tool_context, ensure_ascii=False)
-        if set(case.get("expected_tools") or []).issubset(set(turn.visible_tools)) and all(term in observation for term in case.get("must_use_references") or []):
+        observation = json.dumps({"knowledge_search": {"hits": case.get("mock_hits") or []}}, ensure_ascii=False)
+        if set(case.get("expected_tools") or []).issubset(exposed) and all(term in observation for term in case.get("must_use_references") or []):
             rag_hits += 1
         else:
             failed.append(f"{case['id']}: RAG tool or references missing")
@@ -138,9 +123,8 @@ def evaluate_agent_cases() -> dict[str, Any]:
     return {
         "case_count": case_count,
         "metrics": {
-            "intent_accuracy": _ratio(intent_hits, len(chat_cases)),
-            "tool_call_accuracy": _ratio(tool_hits, len(chat_cases)),
-            "argument_accuracy": _ratio(arg_hits, arg_total),
+            "tool_exposure_rate": _ratio(tool_hits, len(chat_cases)),
+            "argument_schema_coverage": _ratio(arg_hits, arg_total),
             "rag_grounding_rate": _ratio(rag_hits, len(rag_cases)),
             "job_match_explanation_rate": _ratio(job_hits, len(job_cases)),
             "resume_rubric_compliance": _ratio(resume_hits, len(resume_cases)),
@@ -163,10 +147,11 @@ def render_agent_eval_report(summary: dict[str, Any], *, rag_report_path: Path) 
         "",
         f"Cases: {summary['case_count']}",
         "",
-        "## Agent Reliability",
-        f"- Intent Accuracy: {metrics['intent_accuracy']:.2f}",
-        f"- Tool Call Accuracy: {metrics['tool_call_accuracy']:.2f}",
-        f"- Argument Accuracy: {metrics['argument_accuracy']:.2f}",
+        "> 离线契约评测（不调用模型）。模型真实决策质量见 live agent eval 报告。",
+        "",
+        "## Offline Contracts",
+        f"- Tool Exposure Rate: {metrics['tool_exposure_rate']:.2f}",
+        f"- Argument Schema Coverage: {metrics['argument_schema_coverage']:.2f}",
         f"- Job Match Explanation Rate: {metrics.get('job_match_explanation_rate', 0):.2f}",
         f"- Resume Rubric Compliance: {metrics['resume_rubric_compliance']:.2f}",
         f"- Interview Follow-up Hit Rate: {metrics['interview_followup_hit_rate']:.2f}",

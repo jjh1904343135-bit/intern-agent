@@ -4,7 +4,7 @@ from datetime import datetime
 from types import SimpleNamespace
 
 from app.agent_runtime.tools import tool_specs_for_names
-from app.features.chat.routing import ChatRoutePolicy
+from app.agent_runtime.tools import chat_agent_tool_specs
 from app.features.notifications.proactive import (
     ProactiveTurnPipeline,
     ProactiveNotificationService,
@@ -15,11 +15,13 @@ from app.features.notifications import proactive as notification_module
 from app.features.scheduling.service import ScheduledTaskService
 
 
-def test_route_policy_exposes_news_search_without_preexecuting_tools() -> None:
-    turn = ChatRoutePolicy().route("帮我搜 AI Agent 最新动态")
+def test_chat_agent_sees_full_toolset_without_keyword_routing() -> None:
+    # 不再按关键词裁剪工具：模型看到全部工具，自主选择；写工具带风险分级。
+    specs = {item.name: item for item in chat_agent_tool_specs()}
 
-    assert "news_search" in turn.visible_tools
-    assert "job_search" not in turn.visible_tools
+    assert {"news_search", "job_search", "knowledge_search", "manage_scheduled_task"} <= set(specs)
+    assert specs["update_application_status"].requires_approval is True
+    assert specs["save_job"].access == "write" and specs["save_job"].requires_approval is False
 
 
 def test_news_search_is_exposed_with_machine_readable_schema() -> None:

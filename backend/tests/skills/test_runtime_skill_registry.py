@@ -84,11 +84,22 @@ async def test_tool_registry_runs_registered_handlers_without_scripts() -> None:
         tools=["resume_profile", "job_search"],
     )
 
+    # 不再按意图拒绝工具；未注册处理器的工具返回 unavailable，写工具需调用方授权。
     assert payload == {
         "resume_profile": {"message": "hello"},
-        "job_search": {"ok": False, "error": "tool_intent_forbidden"},
+        "job_search": {"ok": False, "error": "tool_handler_unavailable"},
     }
     assert calls == ["hello"]
+
+
+@pytest.mark.asyncio
+async def test_tool_registry_blocks_write_tools_without_caller_authorization() -> None:
+    registry = ToolRegistry(RUNTIME_TOOL_DEFINITIONS)
+    registry.register("save_job", lambda context: {"ok": True})
+    denied = await registry.run_many(context=ToolRunContext(user_id="u", intent="x", message="m"), tools=["save_job"])
+    allowed = await registry.run_many(context=ToolRunContext(user_id="u", intent="x", message="m", allow_write=True), tools=["save_job"])
+    assert denied["save_job"] == {"ok": False, "error": "write_tool_forbidden"}
+    assert allowed["save_job"] == {"ok": True}
 
 
 def test_every_enabled_runtime_tool_has_skill_slug() -> None:

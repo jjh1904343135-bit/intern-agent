@@ -275,10 +275,9 @@ class _Loop:
         self.allow_approval = allow_approval
         self.state = state
         self.tool_map = {tool.name: tool for tool in request.tools}
-        # 写工具只有在可审批的交互会话里才对模型可见。
-        self.visible_tools = [
-            tool for tool in request.tools if tool.access == "read" or (allow_approval and tool.requires_approval)
-        ]
+        # 写工具只在交互会话（allow_approval=True，有用户在场）中对模型可见：
+        # 低风险写工具直接执行，高风险写工具（requires_approval）挂起等待审批。
+        self.visible_tools = [tool for tool in request.tools if tool.access == "read" or allow_approval]
         self.max_rounds = max(1, request.policy.max_model_rounds if request.mode == "agent" else 1)
 
     # -------------------------------------------------------------- driver
@@ -336,7 +335,8 @@ class _Loop:
                     if error is None:
                         pending.append(call)
                         continue
-                async for event in self._execute_call(call, conversation):
+                # 交互会话中的低风险写工具可直接执行；非交互调用一律禁止写。
+                async for event in self._execute_call(call, conversation, approved=self.allow_approval):
                     yield event
 
             if pending:

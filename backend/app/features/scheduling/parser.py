@@ -27,24 +27,28 @@ class ScheduledTaskIntent:
     selector: str | None = None
 
 
+_TIME_OF_DAY = re.compile(r"\d{1,2}\s*(?:点|:|：)|[早晚中]上|上午|下午|中午|凌晨")
+
 class ScheduledTaskIntentDetector:
     LIST_PATTERNS = ("列出", "查看", "我的定时", "任务列表", "有哪些任务")
     CANCEL_PATTERNS = ("取消任务", "删除任务", "停止任务")
     PAUSE_PATTERNS = ("暂停任务", "先停一下任务")
     RESUME_PATTERNS = ("恢复任务", "继续任务", "启用任务")
 
-    def detect(self, message: str, *, now: datetime | None = None, timezone_name: str = "Asia/Shanghai") -> ScheduledTaskIntent:
+    def detect(self, message: str, *, now: datetime | None = None, timezone_name: str = "Asia/Shanghai", assume_create: bool = False) -> ScheduledTaskIntent:
         text = " ".join(str(message or "").strip().split())
         if not text:
             return ScheduledTaskIntent(handled=False)
         local_now, tz = self._local_now(now=now, timezone_name=timezone_name)
 
         # 先识别列表/暂停/恢复/取消，避免“取消明天任务”被误当成新建提醒。
-        command = self._detect_management_command(text=text, timezone_name=timezone_name)
+        # Agent 已明确要“创建”时跳过管理命令识别：否则“提醒我查看新岗位”里的“查看”会被误判为“列出任务”。
+        command = ScheduledTaskIntent(handled=False) if assume_create else self._detect_management_command(text=text, timezone_name=timezone_name)
         if command.handled:
             return command
 
-        if not self._looks_like_create(text):
+        # Agent 已明确决定“创建任务”时（assume_create），不再用关键词判断是否像创建请求。
+        if not assume_create and not self._looks_like_create(text):
             return ScheduledTaskIntent(handled=False)
 
         # 创建任务按确定性从高到低解析：显式 cron、相对时间、间隔、每周、工作日、每天、单次。
@@ -116,6 +120,10 @@ class ScheduledTaskIntentDetector:
     def _parse_interval(self, *, text: str, local_now: datetime, timezone_name: str) -> ScheduledTaskIntent:
         match = re.search(r"每\s*(?:隔\s*)?(\d+|[一二两三四五六七八九十]+|半)?\s*(秒|分钟|小时|天)", text)
         if not match:
+            return ScheduledTaskIntent(handled=False)
+        # “每天早上9点”是每日定点（cron），不是“从现在起每隔 24 小时”。没有显式数量的
+        # “每天/每日”且带具体钟点时，交给 _parse_daily 处理。
+        if match.group(2) == "天" and not match.group(1) and _TIME_OF_DAY.search(text):
             return ScheduledTaskIntent(handled=False)
         amount = self._amount_to_number(match.group(1) or "1", unit=match.group(2))
         unit = match.group(2)
@@ -299,12 +307,13 @@ class ScheduledTaskIntentDetector:
 
     @staticmethod
     def _time_from_text(text: str) -> tuple[int | None, int | None]:
-        match = re.search(r"(上午|早上|下午|晚上|中午)?\s*(\d{1,2})\s*(?:点|:|：)\s*(\d{1,2})?", text)
+        match = re.search(r"(上午|早上|下午|晚上|中午|凌晨)?\s*(\d{1,2})\s*(?:点|:|：)\s*(\d{1,2}|半|一刻|三刻)?", text)
         if not match:
             return None, None
         period, hour_text, minute_text = match.groups()
         hour = int(hour_text)
-        minute = int(minute_text or 0)
+        minute = {"半": 30, "一刻": 15, "三刻": 45}.get(minute_text or "", None)
+        minute = int(minute_text) if minute is None and minute_text else (minute or 0)
         if period in {"下午", "晚上"} and hour < 12:
             hour += 12
         if period == "中午" and hour < 11:
@@ -319,7 +328,7 @@ class ScheduledTaskIntentDetector:
     def _clean_instruction(text: str) -> str:
         cleaned = re.sub(r"cron\s*[:：]?", "", text, flags=re.IGNORECASE)
         cleaned = re.sub(r"每周\s*[一二三四五六日天1-7]", "", cleaned)
-        cleaned = re.sub(r"(?:今天|明天|后天|每天|每日|工作日|上午|早上|下午|晚上|中午)?\s*\d{1,2}\s*(?:点|:|：)\s*\d{0,2}", "", cleaned)
+        cleaned = re.sub(r"(?:今天|明天|后天|每天|每日|工作日|上午|早上|下午|晚上|中午|凌晨)?\s*\d{1,2}\s*(?:点|:|：)\s*(?:\d{1,2}|半|一刻|三刻)?", "", cleaned)
         cleaned = re.sub(r"每\s*(?:隔\s*)?(?:\d+|[一二两三四五六七八九十]+|半)?\s*(?:秒|分钟|小时|天)", "", cleaned)
         cleaned = re.sub(r"(?:\d+|[一二两三四五六七八九十]+|半)\s*(?:秒|分钟|小时|天)\s*后", "", cleaned)
         cleaned = re.sub(r"今天|明天|后天|提醒我|提醒|帮我|定时|闹钟|叫我|请|到时候", "", cleaned)

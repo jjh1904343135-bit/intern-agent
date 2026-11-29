@@ -50,6 +50,9 @@ class ToolDefinition:
     description: str = ""
     input_schema: dict[str, Any] = field(default_factory=lambda: {"type": "object", "properties": {}, "additionalProperties": False})
     access_level: str = "read"
+    # 写工具的风险分级：True = 改变外部可见状态，需要用户审批后才执行；
+    # False = 只影响用户自己的、可撤销的数据（提醒、收藏、记忆），可直接执行。
+    requires_approval: bool = False
     enabled: bool = True
     selectable: bool = True
     automatic_context: bool = False
@@ -65,6 +68,10 @@ class ToolRunContext:
     provider: Any | None = None
     request_id: str | None = None
     trace: Any | None = None
+    session_id: str | None = None
+    channel: str = "web"
+    telegram_chat_id: str | None = None
+    allow_write: bool = False
 
 
 ToolHandler = Callable[[ToolRunContext], dict[str, Any] | Awaitable[dict[str, Any]]]
@@ -99,11 +106,9 @@ class ToolRegistry:
         for definition in self._definitions.values():
             if definition.name not in requested or not definition.enabled:
                 continue
-            if definition.access_level != "read":
+            if definition.access_level != "read" and not context.allow_write:
+                # 纵深防御：Runtime 已经按审批策略放行，这里再校验一次调用方是否授权写操作。
                 result[definition.name] = {"ok": False, "error": "write_tool_forbidden"}
-                continue
-            if definition.allowed_intents and context.intent not in definition.allowed_intents:
-                result[definition.name] = {"ok": False, "error": "tool_intent_forbidden"}
                 continue
             handler = self._handlers.get(definition.name)
             if handler is None:
@@ -244,6 +249,94 @@ RUNTIME_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
         },
     ),
     ToolDefinition(
+        name="memory_search",
+        skill_slug="memory-search-tool",
+        runtime_kind="runtime",
+        allowed_intents=(),
+        handler_name="memory_search",
+        description="检索用户的长期记忆（偏好、目标、经历、约束）。当回答依赖用户个人背景且上下文中没有时调用。",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "要回忆的内容，如 期望城市、目标岗位"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 10},
+            },
+            "required": ["query"],
+            "additionalProperties": False,
+        },
+    ),
+    ToolDefinition(
+        name="remember_fact",
+        skill_slug="remember-fact-tool",
+        runtime_kind="runtime",
+        allowed_intents=(),
+        handler_name="remember_fact",
+        description="把用户明确表达的、长期有效的个人信息写入长期记忆（如 期望城市、目标岗位、技术栈、毕业时间）。不要记录一次性问题或推测。",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "key": {"type": "string", "description": "稳定的英文键，如 target_city、target_role、graduation_year"},
+                "fact": {"type": "string", "description": "一句话事实，如 期望在上海工作"},
+                "category": {"type": "string", "enum": ["preference", "goal", "experience", "constraint", "profile"]},
+            },
+            "required": ["key", "fact", "category"],
+            "additionalProperties": False,
+        },
+        access_level="write",
+    ),
+    ToolDefinition(
+        name="save_job",
+        skill_slug="save-job-tool",
+        runtime_kind="runtime",
+        allowed_intents=(),
+        handler_name="save_job",
+        description="把一个岗位加入用户的投递清单（状态为已收藏 saved），不会对外投递。job_id 必须来自 job_search 的结果。",
+        input_schema={
+            "type": "object",
+            "properties": {"job_id": {"type": "string"}, "note": {"type": "string"}},
+            "required": ["job_id"],
+            "additionalProperties": False,
+        },
+        access_level="write",
+    ),
+    ToolDefinition(
+        name="update_application_status",
+        skill_slug="update-application-status-tool",
+        runtime_kind="runtime",
+        allowed_intents=(),
+        handler_name="update_application_status",
+        description="更新用户某条投递记录的状态（需要用户审批）。application_id 必须来自 application_list 的结果。",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "application_id": {"type": "string"},
+                "status": {"type": "string", "enum": ["opened", "applied_manual", "waiting_feedback", "interviewing", "closed"]},
+            },
+            "required": ["application_id", "status"],
+            "additionalProperties": False,
+        },
+        access_level="write",
+        requires_approval=True,
+    ),
+    ToolDefinition(
+        name="manage_scheduled_task",
+        skill_slug="manage-scheduled-task-tool",
+        runtime_kind="runtime",
+        allowed_intents=(),
+        handler_name="manage_scheduled_task",
+        description="创建、列出、暂停、恢复或取消用户的定时任务/提醒。request 用用户原话描述时间与要做的事，例如 每天早上9点推送3个Java岗位。",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["create", "list", "pause", "resume", "cancel"]},
+                "request": {"type": "string", "description": "自然语言描述；创建时需包含时间与任务内容，暂停/取消时包含任务名或 ID"},
+            },
+            "required": ["action", "request"],
+            "additionalProperties": False,
+        },
+        access_level="write",
+    ),
+    ToolDefinition(
         name="assistant_memory",
         skill_slug="assistant-memory-tool",
         runtime_kind="runtime",
@@ -257,14 +350,29 @@ RUNTIME_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
 DIAGNOSTIC_SKILL_SLUGS = {
     "agent-evaluation-tool",
     "backend-service-tool",
-    "chat-routing-tool",
+    "agent-runtime-tool",
     "frontend-ui-tool",
     "llm-provider-tool",
     "runtime-ops-tool",
 }
 
+# 聊天 Agent 的完整工具集：不再按关键词意图裁剪，由模型自主选择（权限由 access/approval 约束）。
+CHAT_AGENT_TOOLS: tuple[str, ...] = (
+    "resume_profile",
+    "resume_optimization_report",
+    "job_search",
+    "application_list",
+    "knowledge_search",
+    "news_search",
+    "memory_search",
+    "remember_fact",
+    "save_job",
+    "update_application_status",
+    "manage_scheduled_task",
+)
+
 AGENT_SKILL_SCOPES: dict[str, tuple[str, ...]] = {
-    "chat": ("resume_profile", "resume_optimization_report", "job_search", "application_list", "knowledge_search", "news_search", "assistant_memory"),
+    "chat": (*CHAT_AGENT_TOOLS, "assistant_memory"),
     "chat_prompt_builder": ("resume_profile", "resume_optimization_report", "job_search", "application_list", "knowledge_search", "news_search", "assistant_memory"),
     "resume_parser": (),
     "resume_scorer": ("resume_profile", "resume_optimization_report"),
@@ -321,6 +429,10 @@ def tools_for_intent(intent: str, *, agent_name: str = "chat") -> list[str]:
     return [tool for tool in scoped if tool in allowed]
 
 
+def chat_agent_tool_specs() -> list[ToolSpec]:
+    return tool_specs_for_names([name for name in CHAT_AGENT_TOOLS if (d := tool_definition(name)) and d.enabled])
+
+
 def tool_specs_for_intent(intent: str, *, agent_name: str = "chat") -> list[ToolSpec]:
     return tool_specs_for_names(tools_for_intent(intent, agent_name=agent_name))
 
@@ -337,6 +449,7 @@ def tool_specs_for_names(names: list[str]) -> list[ToolSpec]:
                 description=definition.description or definition.name,
                 parameters=definition.input_schema,
                 access="write" if definition.access_level == "write" else "read",
+                requires_approval=definition.requires_approval,
                 summarizer=definition.summarizer,
             )
         )

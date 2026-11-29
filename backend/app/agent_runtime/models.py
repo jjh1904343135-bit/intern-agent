@@ -39,3 +39,19 @@ class AgentStepRecord(Base):
     output_summary: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default="{}")
     error_code: Mapped[str | None] = mapped_column(String(100), nullable=True)
     created_at: Mapped[str] = mapped_column(DateTime(timezone=False), nullable=False, server_default=func.now())
+
+
+class AgentCheckpoint(Base):
+    """审批挂起的 Agent 运行断点。state 为 RuntimeCheckpoint.to_dict()。"""
+
+    __tablename__ = "agent_checkpoints"
+
+    id: Mapped[str] = mapped_column(UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid())
+    run_key: Mapped[str] = mapped_column(String(100), nullable=False, unique=True)
+    user_id: Mapped[str] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    session_id: Mapped[str] = mapped_column(UUID(as_uuid=True), ForeignKey("chat_sessions.id", ondelete="CASCADE"), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, server_default="pending")
+    state: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    context: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default="{}")
+    created_at: Mapped[str] = mapped_column(DateTime(timezone=False), nullable=False, server_default=func.now())
+    resolved_at: Mapped[str | None] = mapped_column(DateTime(timezone=False), nullable=True)

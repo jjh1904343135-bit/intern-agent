@@ -78,8 +78,10 @@ class Settings(BaseSettings):
     llm_context_reserved_output_tokens: int = 900
     chat_llm_planner_enabled: bool = True
     chat_llm_planner_max_tokens: int = 500
-    agent_max_model_rounds: int = 4
-    agent_max_tool_calls: int = 6
+    agent_max_model_rounds: int = 6
+    chat_history_token_budget: int = 6000
+    chat_reflection_mode: str = "evidence"  # off | evidence | always
+    agent_max_tool_calls: int = 8
     agent_tool_timeout_seconds: float = 30.0
     agent_tool_result_char_limit: int = 12000
     dream_enabled: bool = True
@@ -88,6 +90,7 @@ class Settings(BaseSettings):
     dream_max_iterations: int = 15
     dream_model_override: str | None = None
     memory_rag_limit: int = 5
+    memory_auto_confirm_threshold: float = 0.8
     memory_mmr_lambda: float = 0.75
     memory_context_char_limit: int = 2400
     serpapi_api_key: str | None = None

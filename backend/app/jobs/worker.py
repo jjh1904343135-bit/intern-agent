@@ -62,6 +62,8 @@ TASKS = [
     tasks.run_due_scheduled_tasks,
     tasks.dream_memory,
     tasks.sync_job_catalog,
+    tasks.extract_memories,
+    tasks.compress_session,
 ]
 
 

@@ -113,7 +113,10 @@ def test_chat_stream_returns_incremental_start_delta_end_and_persists_history() 
         events = _parse_sse_events(body)
         assert events[0]["type"] == "start"
         assert events[-1]["type"] == "end"
-        assert [event["type"] for event in events[1:-1]] == ["delta"] * (len(events) - 2)
+        middle = [event["type"] for event in events[1:-1]]
+        # 中间事件是真实的 Agent 轨迹：工具调用/结果 + 文本增量
+        assert set(middle) <= {"delta", "tool_call", "tool_result"}
+        assert middle.index("tool_call") < middle.index("tool_result") < middle.index("delta")
         assert len(events) >= 4
 
         session_id = events[-1]["conversation_id"]

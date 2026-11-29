@@ -1,4 +1,5 @@
-from app.features.chat.prompting import ChatPromptBuilder, ChatTurn
-from app.features.chat.routing import ChatRoute, ChatRoutePolicy
+"""聊天 Agent：工作流（workflow）、上下文工程（conversation）、工具适配（tools）。"""
 
-__all__ = ["ChatPromptBuilder", "ChatRoute", "ChatRoutePolicy", "ChatTurn"]
+from app.features.chat.conversation import AgentPromptBuilder, ConversationCompressor
+
+__all__ = ["AgentPromptBuilder", "ConversationCompressor"]

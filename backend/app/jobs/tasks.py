@@ -45,3 +45,43 @@ async def sync_job_catalog(ctx: dict) -> dict:
         return {"catalog": bootstrap_job_catalog(), "indexes": rebuild_search_indexes()}
 
     return await anyio.to_thread.run_sync(_run)
+
+
+async def extract_memories(ctx: dict, user_id: str, session_id: str) -> dict:
+    """回复后抽取长期记忆。"""
+    from app.agent_runtime.providers.factory import get_provider
+    from app.core.database import session_local
+    from app.features.chat.model import ChatSession
+    from app.features.memory.extraction import MemoryExtractor
+
+    with session_local() as db:
+        session = db.get(ChatSession, session_id)
+        if session is None or str(session.user_id) != user_id:
+            return {"skipped": "session_not_found"}
+        return await MemoryExtractor(db=db, provider=get_provider()).extract_from_messages(
+            user_id=user_id, session_id=session_id, messages=list(session.messages or [])
+        )
+
+
+async def compress_session(ctx: dict, user_id: str, session_id: str) -> dict:
+    """把溢出上下文窗口的较早对话压缩进会话滚动摘要。"""
+    from app.agent_runtime.providers.factory import get_provider
+    from app.core.database import session_local
+    from app.core.settings import settings
+    from app.features.chat.conversation import ConversationCompressor, build_window
+    from app.features.chat.model import ChatSession
+
+    with session_local() as db:
+        session = db.get(ChatSession, session_id)
+        if session is None or str(session.user_id) != user_id:
+            return {"skipped": "session_not_found"}
+        window = build_window(list(session.messages or []), budget_tokens=settings.chat_history_token_budget)
+        overflow = list(window.overflow)
+        new_items = overflow[session.summarized_count :]
+        if not new_items:
+            return {"skipped": "nothing_new"}
+        summary = await ConversationCompressor(get_provider()).compress(previous_summary=session.summary, overflow=new_items)
+        session.summary = summary
+        session.summarized_count = len(overflow)
+        db.commit()
+        return {"summarized_count": session.summarized_count}

@@ -3,13 +3,14 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 
 from fastapi import APIRouter, Depends
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.security import get_current_user_id
 from app.features.chat.repository import ChatSessionRepository
-from app.features.chat.api_models import ChatStreamRequest
+from app.agent_runtime import ApprovalDecision
+from app.features.chat.api_models import ChatStreamRequest, ResumeRunRequest
 from app.features.chat.workflow import ChatWorkflow, ChatWorkflowError
 from app.core.streaming import stream_event
 from app.core.redis import rate_limit
@@ -47,23 +48,40 @@ async def chat_stream(
 ):
     service = ChatWorkflow(ChatSessionRepository(db))
 
-    async def event_generator() -> AsyncIterator[str]:
-        try:
-            async for event in service.stream_events(
-                user_id=user_id,
-                message=payload.message,
-                session_id=payload.session_id,
-                action=payload.action,
-            ):
-                yield ChatWorkflow.encode_sse([event])
-        except ChatWorkflowError as exc:
-            error_event = stream_event(
-                "error",
-                conversation_id=payload.session_id or "",
-                message_id="",
-                message=exc.message,
-                code=exc.code,
-            )
-            yield ChatWorkflow.encode_sse([error_event])
+    events = service.stream_events(
+        user_id=user_id,
+        message=payload.message,
+        session_id=payload.session_id,
+        action=payload.action,
+    )
+    return StreamingResponse(_sse(events, conversation_id=payload.session_id or ""), media_type="text/event-stream")
 
-    return StreamingResponse(event_generator(), media_type="text/event-stream")
+
+@router.post(
+    "/runs/{run_key}/resume",
+    dependencies=[rate_limit("llm", limit=settings.rate_limit_llm_per_minute, window_seconds=60)],
+)
+async def resume_run(
+    run_key: str,
+    payload: ResumeRunRequest,
+    db: Session = Depends(get_db),
+    user_id: str = Depends(get_current_user_id),
+):
+    """提交人工审批结果（批准 / 拒绝 / 改参后批准），从断点继续执行同一次 Agent 运行。"""
+    service = ChatWorkflow(ChatSessionRepository(db))
+    decisions = [
+        ApprovalDecision(call_id=item.call_id, approved=item.approved, arguments=item.arguments, reason=item.reason)
+        for item in payload.decisions
+    ]
+    events = service.resume_events(user_id=user_id, run_key=run_key, decisions=decisions)
+    return StreamingResponse(_sse(events, conversation_id=""), media_type="text/event-stream")
+
+
+async def _sse(events: AsyncIterator[dict], *, conversation_id: str) -> AsyncIterator[str]:
+    try:
+        async for event in events:
+            yield ChatWorkflow.encode_sse([event])
+    except ChatWorkflowError as exc:
+        yield ChatWorkflow.encode_sse(
+            [stream_event("error", conversation_id=conversation_id, message_id="", message=exc.message, code=exc.code)]
+        )
