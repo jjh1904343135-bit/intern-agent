@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import AsyncIterator
 from typing import Any
 
-from app.agent_runtime.contracts import AgentMessage, ModelTurn, ToolCall, ToolSpec
+from app.agent_runtime.contracts import AgentMessage, ModelTurn, StreamChunk, ToolCall, ToolSpec
 
 
 class LLMProvider(ABC):
@@ -21,6 +22,28 @@ class LLMProvider(ABC):
     @property
     def supports_stream(self) -> bool:
         return False
+
+    @property
+    def supports_native_tools(self) -> bool:
+        """是否原生支持 function calling；否则 complete() 走 JSON 动作协议兜底。"""
+        return False
+
+    async def stream(
+        self,
+        messages: list[AgentMessage],
+        *,
+        tools: list[ToolSpec] | None = None,
+        response_schema: dict[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> AsyncIterator[StreamChunk]:
+        """流式接口。默认实现退化为 complete() 一次性产出，保证所有 provider 都可被 Runtime 驱动；
+        原生流式的 provider（Ollama、OpenAI 兼容）覆盖此方法逐 token 产出。"""
+        turn = await self.complete(messages, tools=tools, response_schema=response_schema, **kwargs)
+        if turn.content:
+            yield StreamChunk(kind="token", text=turn.content)
+        if turn.tool_calls:
+            yield StreamChunk(kind="tool_calls", tool_calls=turn.tool_calls)
+        yield StreamChunk(kind="done", finish_reason=turn.finish_reason)
 
     @property
     def base_url(self) -> str | None:

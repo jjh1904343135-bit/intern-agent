@@ -2,6 +2,7 @@ from app.agent_runtime.providers.base import LLMProvider
 from app.agent_runtime.providers.claude_provider import ClaudeProvider
 from app.agent_runtime.providers.fallback_provider import FallbackProvider
 from app.agent_runtime.providers.mock_provider import MockProvider
+from app.agent_runtime.providers.ollama_provider import OllamaProvider
 from app.agent_runtime.providers.openai_compatible_provider import OpenAICompatibleProvider
 from app.core.settings import settings
 
@@ -18,6 +19,8 @@ def get_provider() -> LLMProvider:
         return MockProvider()
     if provider_name == "claude":
         return ClaudeProvider()
+    if provider_name == "ollama":
+        return OllamaProvider()
     raise ValueError(f"Unsupported provider: {settings.llm_provider}")
 
 
@@ -31,6 +34,8 @@ def _build_provider(name: str) -> LLMProvider:
         return MockProvider()
     if name == "claude":
         return ClaudeProvider()
+    if name == "ollama":
+        return OllamaProvider()
     if name == "qwen":
         return OpenAICompatibleProvider(
             provider_name="qwen",

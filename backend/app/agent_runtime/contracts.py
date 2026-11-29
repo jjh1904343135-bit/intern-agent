@@ -50,6 +50,8 @@ class ToolSpec:
     description: str
     parameters: dict[str, Any]
     access: Literal["read", "write"] = "read"
+    # 写工具默认需要人工审批：Runtime 遇到调用即挂起，审批通过后才执行。
+    requires_approval: bool = False
     summarizer: Callable[[dict[str, Any]], dict[str, Any]] | None = field(default=None, repr=False, compare=False)
 
     def to_provider_dict(self) -> dict[str, Any]:
@@ -75,6 +77,33 @@ class ModelTurn:
     @property
     def is_final(self) -> bool:
         return not self.tool_calls
+
+
+@dataclass(frozen=True)
+class StreamChunk:
+    """Provider 流式输出的最小单元。
+
+    - ``token``：一段文本增量；
+    - ``tool_calls``：模型决定调用的工具（Ollama 一次性给出完整调用）；
+    - ``done``：本轮结束，附 finish_reason 与用量。
+    """
+
+    kind: Literal["token", "tool_calls", "done"]
+    text: str = ""
+    tool_calls: tuple[ToolCall, ...] = ()
+    finish_reason: str = "stop"
+    usage: dict[str, int] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class AgentEvent:
+    """Runtime 对外的事件流，workflow 直接转成 SSE。
+
+    type: token | tool_call | tool_result | approval_required | round | done | error
+    """
+
+    type: str
+    data: dict[str, Any] = field(default_factory=dict)
 
 
 class CompletionProvider(Protocol):
@@ -211,8 +240,10 @@ class RuntimeResult:
 
 
 __all__ = [
+    "AgentEvent",
     "AgentMessage",
     "CompletionProvider",
+    "StreamChunk",
     "ModelTurn",
     "ObservationCollection",
     "RuntimeMode",

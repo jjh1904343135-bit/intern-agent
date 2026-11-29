@@ -48,6 +48,14 @@ class Settings(BaseSettings):
     dashscope_api_key: str | None = None
     dashscope_base_url: str = "https://dashscope.aliyuncs.com"
     # Day 7 只预留 Claude 接入位置，当前仍然走规则引擎，不发起外部请求。
+    # Ollama 原生 /api/chat（主力本地模型）
+    ollama_base_url: str | None = None
+    ollama_model: str = "qwen3.8:27b"
+    ollama_timeout_seconds: float = 300.0
+    ollama_think: bool = False
+    ollama_keep_alive: str = "30m"
+    ollama_num_ctx: int = 16384
+
     claude_api_key: str | None = None
     claude_base_url: str | None = None
     claude_model: str = "gemma4:26b"
