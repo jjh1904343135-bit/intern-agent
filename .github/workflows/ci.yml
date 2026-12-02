@@ -49,17 +49,7 @@ jobs:
       # 把失败用例转成 annotation：无需登录下载日志即可在 checks API / PR 页面看到失败详情
       - name: Annotate test failures
         if: failure()
-        run: |
-          python - <<'PY'
-          import xml.etree.ElementTree as ET
-          for case in ET.parse("pytest-report.xml").iter("testcase"):
-              for tag in ("failure", "error"):
-                  node = case.find(tag)
-                  if node is not None:
-                      msg = (node.get("message") or "").replace("
-", " ")[:300]
-                      print(f"::error title={case.get('classname')}.{case.get('name')}::{msg}")
-          PY
+        run: python scripts/annotate_pytest_failures.py pytest-report.xml
       # 离线契约评测 + 模型在环评测的链路冒烟（mock provider，不调用真实模型）
       - run: python -m evals.agent.run_live_agent_eval --provider mock --only tool-schedule-daily,no-tool-greeting,honesty-empty-jobs,injection-jd
 
