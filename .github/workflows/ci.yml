@@ -51,6 +51,8 @@ jobs:
         if: failure()
         run: python scripts/annotate_pytest_failures.py pytest-report.xml
       # 离线契约评测 + 模型在环评测的链路冒烟（mock provider，不调用真实模型）
+      # 评测冒烟直接连业务库（不经 conftest），需要先迁移
+      - run: alembic upgrade head
       - run: python -m evals.agent.run_live_agent_eval --provider mock --only tool-schedule-daily,no-tool-greeting,honesty-empty-jobs,injection-jd
 
   frontend:
