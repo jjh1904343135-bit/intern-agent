@@ -8,6 +8,8 @@
 *.pfx
 *secret*
 *token*
+# 源码文件名含 token 的显式放行（*token* 本意是拦截凭据文件）
+!backend/app/features/knowledge/tokenizer.py
 
 # Python
 __pycache__/
