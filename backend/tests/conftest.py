@@ -30,13 +30,16 @@ def pytest_configure(config) -> None:
     os.environ.setdefault("APP_ENV", "test")
     _ensure_database(test_url)
     # 迁移在子进程中执行，避免在 pytest 进程里提前导入 app 并创建指向错误库的 engine。
-    subprocess.run(
+    result = subprocess.run(
         [sys.executable, "-m", "alembic", "upgrade", "head"],
         cwd=BACKEND,
         env={**os.environ, "DATABASE_URL": test_url},
-        check=True,
         capture_output=True,
+        text=True,
     )
+    if result.returncode != 0:
+        # 输出迁移日志，否则 CI 上只能看到 pytest 的 exit code 3
+        raise pytest.UsageError(f"alembic upgrade failed for test database:\n{result.stdout}\n{result.stderr}")
 
 
 def _ensure_database(url: str) -> None:

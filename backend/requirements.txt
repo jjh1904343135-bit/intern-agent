@@ -1,6 +1,8 @@
 fastapi==0.111.0
 uvicorn[standard]==0.30.1
-pydantic-settings==2.14.2
+pydantic-settings==2.16.3
+# pydantic 2.14 删除了 mcp 1.12 依赖的内部函数 eval_type_backport，必须锁定
+pydantic==2.13.4
 sqlalchemy==2.0.41
 alembic==1.16.1
 psycopg2-binary==2.9.10
