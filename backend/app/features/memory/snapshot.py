@@ -23,8 +23,10 @@ SOUL_KINDS = {"interaction_style", "assistant_preference"}
 class MemorySnapshotExporter:
     """Project each memory into exactly one of USER, SOUL or MEMORY."""
 
-    def __init__(self, *, runtime_root: str | Path = DEFAULT_RUNTIME_ROOT, item_limit: int = 200):
-        self.runtime_root = Path(runtime_root)
+    def __init__(self, *, runtime_root: str | Path | None = None, item_limit: int = 200):
+        from app.core.settings import settings
+
+        self.runtime_root = Path(runtime_root or settings.memory_runtime_root or DEFAULT_RUNTIME_ROOT)
         self.item_limit = max(1, item_limit)
 
     def workspace_path(self, *, user_id: str) -> Path:

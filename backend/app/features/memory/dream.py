@@ -24,10 +24,11 @@ class DreamMemoryService:
     """
 
     db: Session
-    root: Path | str = Path("/app/runtime")
+    # 默认跟随 settings.memory_runtime_root：与 MemoryRetriever 读同一目录（之前写死 /app/runtime，配置后读写会分离）
+    root: Path | str | None = None
 
     def __post_init__(self) -> None:
-        self.root = Path(self.root)
+        self.root = Path(self.root or settings.memory_runtime_root)
         self.exporter = MemorySnapshotExporter(runtime_root=self.root)
         self.states = MemoryProjectionRepository(self.db)
         self.index = MemoryProjectionIndex()

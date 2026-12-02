@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -28,6 +29,12 @@ def pytest_configure(config) -> None:
     test_url = _test_database_url(source)
     os.environ["DATABASE_URL"] = test_url
     os.environ.setdefault("APP_ENV", "test")
+    # 运行时目录默认是容器内的 /app/runtime：Linux CI 上没有写权限，Windows 上会悄悄写到当前盘符下的 app 目录。
+    # 测试统一写到本次会话的临时目录。
+    runtime = Path(tempfile.mkdtemp(prefix="qingcheng-test-runtime-"))
+    os.environ["MEMORY_RUNTIME_ROOT"] = str(runtime)
+    os.environ["RESUME_STORAGE_DIR"] = str(runtime / "resumes")
+    os.environ["AI_ASSISTANT_MEMORY_DIR"] = str(runtime / "ai_assistant_memory")
     _ensure_database(test_url)
     # 迁移在子进程中执行，避免在 pytest 进程里提前导入 app 并创建指向错误库的 engine。
     result = subprocess.run(

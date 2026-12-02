@@ -122,7 +122,7 @@ class MemoryProjectionIndex:
 class MemoryRetriever:
     """Build a bounded context from SOUL core, file RAG and database deltas."""
 
-    def __init__(self, db: Session, *, runtime_root: str | Path = Path("/app/runtime")) -> None:
+    def __init__(self, db: Session, *, runtime_root: str | Path | None = None) -> None:
         self.db = db
         self.exporter = MemorySnapshotExporter(runtime_root=runtime_root)
         self.states = MemoryProjectionRepository(db)
